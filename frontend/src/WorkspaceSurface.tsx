@@ -68,6 +68,10 @@ function formatDate(value: string | null): string {
     : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
 }
 
+function formatTime(value: Date): string {
+  return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(value);
+}
+
 function WorkspaceLogin({ isStarting, onStartSession, production }: Pick<WorkspaceSurfaceProps, "isStarting" | "onStartSession" | "production">) {
   return (
     <section className="workspace-login" aria-labelledby="workspace-login-title">
@@ -98,102 +102,204 @@ function ViewNotice({ error }: { error: ViewError }) {
   );
 }
 
+function OverviewMetric({
+  label,
+  value,
+  detail,
+  icon,
+  tone,
+  onSelect,
+}: {
+  label: string;
+  value: number | null;
+  detail: string;
+  icon: string;
+  tone: "teal" | "amber" | "indigo" | "navy";
+  onSelect?: () => void;
+}) {
+  const content = <>
+    <span className={`overview-metric-icon ${tone}`} aria-hidden="true"><Icon name={icon} size={18} /></span>
+    <span className="overview-metric-label">{label}</span>
+    <strong className="overview-metric-value">{value ?? "—"}</strong>
+    <span className="overview-metric-detail">{detail}</span>
+  </>;
+
+  return onSelect
+    ? <button className="overview-metric" type="button" onClick={onSelect}>{content}</button>
+    : <article className="overview-metric">{content}</article>;
+}
+
 function OverviewView({ sessionId, actorName, navigate, openHandoffs, allowed }: {
   sessionId: string;
   actorName: string;
 } & Pick<WorkspaceSurfaceProps, "navigate" | "openHandoffs" | "allowed">) {
   const [summary, setSummary] = useState<OpsSummary | null>(null);
   const [error, setError] = useState<ViewError | null>(null);
+  const [publishedPolicyCount, setPublishedPolicyCount] = useState<number | null>(null);
+  const [policyLoadFailed, setPolicyLoadFailed] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [loading, setLoading] = useState(true);
+
+  const canOpen = (surface: Surface) => !allowed || allowed.includes(surface);
 
   async function load() {
     setLoading(true);
     setError(null);
-    try {
-      setSummary(await getOpsSummary(sessionId));
-    } catch (requestError) {
-      setSummary(null);
-      setError(errorFrom(requestError));
-    } finally {
-      setLoading(false);
+    setPolicyLoadFailed(false);
+
+    const [summaryResult, policyResult] = await Promise.allSettled([
+      getOpsSummary(sessionId),
+      canOpen("knowledge")
+        ? getKnowledgePolicies(sessionId, { status: "published" })
+        : Promise.resolve(null),
+    ] as const);
+
+    if (summaryResult.status === "fulfilled") {
+      setSummary(summaryResult.value);
+      setLastUpdated(new Date());
+    } else {
+      setError(errorFrom(summaryResult.reason));
     }
+
+    if (policyResult.status === "fulfilled") {
+      setPublishedPolicyCount(policyResult.value?.policies.filter((policy) =>
+        policy.status === "published" && policy.visibility === "public",
+      ).length ?? null);
+    } else {
+      setPublishedPolicyCount(null);
+      setPolicyLoadFailed(true);
+    }
+
+    setLoading(false);
   }
 
   useEffect(() => { void load(); }, [sessionId]);
-
-  const canOpen = (surface: Surface) => !allowed || allowed.includes(surface);
 
   return (
     <section className="workspace-view operations-overview" aria-labelledby="operations-title">
       <header className="operations-heading">
         <div>
-          <p className="eyebrow accent">RESOLVEAI / MERCHANT OPERATIONS</p>
+          <p className="eyebrow accent">OPERATIONS OVERVIEW</p>
           <h1 className="heading" id="operations-title">Welcome, {actorName}.</h1>
-          <p className="operations-note">See what needs attention across support, knowledge, and your workspace.</p>
+          <p className="operations-note">Current support workload, customer handoffs, refund reviews, and published policy coverage.</p>
         </div>
-        <button className="btn" type="button" onClick={() => void load()} disabled={loading}>
-          {loading ? "Refreshing…" : "Refresh overview"}
-        </button>
+        <div className="overview-header-actions">
+          {lastUpdated && <p className="overview-updated" role="status">Operations summary updated <time dateTime={lastUpdated.toISOString()}>{formatTime(lastUpdated)}</time></p>}
+          <button className="btn" type="button" onClick={() => void load()} disabled={loading}>
+            <Icon name="refresh" size={15} />{loading ? "Refreshing…" : "Refresh"}
+          </button>
+        </div>
       </header>
 
-      {error && <div className="notice error" role="alert">
-        <strong>Overview unavailable</strong>
-        <span>{error.message} Use Refresh overview to try again.</span>
+      {error && <div className="notice error overview-error" role="alert">
+        <strong>{summary ? "Refresh failed" : "Overview unavailable"}</strong>
+        <span>{summary ? `Showing the last successful operations summary. ${error.message}` : error.message}</span>
       </div>}
-      {loading && !summary && <p role="status" className="operations-note">Loading support overview…</p>}
 
-      <section className="pilot-banner" aria-labelledby="overview-pilot-title">
-        <div>
-          <div className="eyebrow" style={{ color: "#64dfc4" }}>MERCHANT PILOT</div>
-          <h2 id="overview-pilot-title">One workspace for support, knowledge, and refund review.</h2>
-          <p>Check customer handoffs, find published policy guidance, and review refund requests. Approval records still require a separate human action.</p>
-        </div>
-        {canOpen("onboarding") && <button className="btn primary" type="button" onClick={() => navigate("onboarding")}><Icon name="arrow" /> Finish setup</button>}
-      </section>
+      <section className="overview-dashboard" aria-busy={loading}>
+        {summary ? (
+          <>
+            <section className="overview-metrics" aria-label="Current operations">
+              <OverviewMetric
+                label="Active conversations"
+                value={summary.active_conversations}
+                detail="Open in the team inbox"
+                icon="inbox"
+                tone="teal"
+                onSelect={canOpen("support") ? () => navigate("support") : undefined}
+              />
+              <OverviewMetric
+                label="Waiting for support"
+                value={summary.waiting_for_human}
+                detail="Customer handoffs"
+                icon="users"
+                tone="amber"
+                onSelect={canOpen("support") ? openHandoffs : undefined}
+              />
+              <OverviewMetric
+                label="Refunds awaiting review"
+                value={summary.pending_refund_reviews}
+                detail="Human decision required"
+                icon="shield"
+                tone="indigo"
+                onSelect={canOpen("refunds") ? () => navigate("refunds") : undefined}
+              />
+              {canOpen("knowledge") && <OverviewMetric
+                label="Published public policy versions"
+                value={publishedPolicyCount}
+                detail={policyLoadFailed ? "Policy catalog unavailable" : "Public published versions"}
+                icon="book"
+                tone="navy"
+                onSelect={() => navigate("knowledge")}
+              />}
+            </section>
 
-      <section className="operations-section" aria-labelledby="queues-title" aria-busy={loading}>
-        <h2 id="queues-title">Work queues</h2>
-        <dl className="operations-queues">
-          <div className="operations-queue">
-            <dt>Waiting for support</dt>
-            <dd className="operations-count">{summary?.waiting_for_human ?? "—"}</dd>
-            {canOpen("support") && <dd><button className="btn primary" type="button" onClick={openHandoffs}>Open inbox</button></dd>}
+            <section className="pilot-banner overview-pilot-banner" aria-labelledby="overview-pilot-title">
+              <div>
+                <div className="eyebrow" style={{ color: "#64dfc4" }}>MERCHANT PILOT</div>
+                <h2 id="overview-pilot-title">One workspace for support, knowledge, and refund review.</h2>
+                <p>Refund approval records a human decision; it does not move money.</p>
+              </div>
+              {canOpen("onboarding") && <button className="btn primary" type="button" onClick={() => navigate("onboarding")}><Icon name="arrow" /> Review setup</button>}
+            </section>
+
+            <div className="overview-main-grid">
+              <section className="overview-panel activity-panel" aria-labelledby="activity-title">
+                <header className="overview-panel-header">
+                  <div>
+                    <h2 id="activity-title">Recent activity</h2>
+                    <p>Total conversations: {summary.total_conversations}</p>
+                  </div>
+                  {canOpen("support") && <button className="link" type="button" onClick={() => navigate("support")}>Open conversations <Icon name="arrow" size={13} /></button>}
+                </header>
+                {!!summary.recent_activity.length ? <div className="tablewrap">
+                  <table className="table operations-table">
+                    <thead><tr><th scope="col">Conversation</th><th scope="col">Latest activity</th><th scope="col">Updated</th></tr></thead>
+                    <tbody>{summary.recent_activity.map((item) => <tr key={item.conversation_id}>
+                      <td className="maincell"><span className="activity-case-id">{item.conversation_id}</span><small>{conversationStateLabel(item.state, true)}</small></td>
+                      <td>{item.kind === "conversation_created" ? "Conversation opened" : item.kind === "message" ? "New message" : item.kind.replaceAll("_", " ")}</td>
+                      <td>{item.occurred_at ? <time dateTime={item.occurred_at}>{formatDate(item.occurred_at)}</time> : "Not available"}</td>
+                    </tr>)}</tbody>
+                  </table>
+                </div> : <div className="overview-empty" role="status">
+                  <span className="overview-empty-icon"><Icon name="inbox" size={20} /></span>
+                  <strong>No recent activity</strong>
+                  <span>Customer conversations will appear here when the workspace receives activity.</span>
+                </div>}
+              </section>
+
+              <aside className="overview-side-column">
+                <section className="overview-panel attention-panel" aria-labelledby="attention-title">
+                  <header className="overview-panel-header">
+                    <div><h2 id="attention-title">Needs attention</h2><p>Queues that may need a human response</p></div>
+                  </header>
+                  <div className="attention-list">
+                    <div className="attention-item">
+                      <span className="attention-icon amber"><Icon name="inbox" size={17} /></span>
+                      <div><strong>Customer handoffs</strong><small>{summary.waiting_for_human === 0 ? "No customers waiting" : `${summary.waiting_for_human} waiting for support`}</small></div>
+                      {canOpen("support") && <button className="btn sm" type="button" onClick={openHandoffs}>Open inbox</button>}
+                    </div>
+                    <div className="attention-item">
+                      <span className="attention-icon indigo"><Icon name="shield" size={17} /></span>
+                      <div><strong>Refund reviews</strong><small>{summary.pending_refund_reviews === 0 ? "No decisions pending" : `${summary.pending_refund_reviews} need an approver`}</small></div>
+                      {canOpen("refunds") && <button className="btn sm" type="button" onClick={() => navigate("refunds")}>Review</button>}
+                    </div>
+                  </div>
+                </section>
+              </aside>
+            </div>
+          </>
+        ) : loading ? (
+          <div className="overview-metrics overview-metric-skeletons" role="status" aria-label="Loading operations overview">
+            {Array.from({ length: canOpen("knowledge") ? 4 : 3 }, (_, index) => <div className="overview-metric-skeleton" key={index}><span /><b /><i /></div>)}
           </div>
-          <div className="operations-queue">
-            <dt>Refunds awaiting review</dt>
-            <dd className="operations-count">{summary?.pending_refund_reviews ?? "—"}</dd>
-            {canOpen("refunds") && <dd><button className={canOpen("support") ? "btn" : "btn primary"} type="button" onClick={() => navigate("refunds")}>Review refunds</button></dd>}
-          </div>
-        </dl>
-      </section>
-
-      <section className="operations-section" aria-labelledby="activity-title" aria-busy={loading}>
-        <h2 id="activity-title">Recent activity</h2>
-        {summary && <p className="operations-note">
-          <span>Total conversations: {summary.total_conversations}</span>
-          <span>{summary.active_conversations} in progress</span>
-          <span>{summary.resolved_conversations} resolved</span>
-        </p>}
-        {!!summary?.recent_activity.length && <div className="tablewrap">
-          <table className="table operations-table">
-            <thead><tr><th scope="col">Conversation</th><th scope="col">Event</th><th scope="col">When</th></tr></thead>
-            <tbody>{summary.recent_activity.map((item) => <tr key={item.conversation_id}>
-              <td className="maincell">{item.conversation_id}<small>{conversationStateLabel(item.state, true)}</small></td>
-              <td>{item.kind === "conversation_created" ? "Conversation opened" : item.kind === "message" ? "Message" : item.kind}</td>
-              <td>{item.occurred_at ? <time dateTime={item.occurred_at}>{formatDate(item.occurred_at)}</time> : "Not available"}</td>
-            </tr>)}</tbody>
-          </table>
-        </div>}
-        {summary && summary.recent_activity.length === 0 && <p className="operations-note">No conversation activity yet.</p>}
-      </section>
-
-      <section className="operations-section" aria-labelledby="policies-title">
-        <h2 id="policies-title">Support policies</h2>
-        <div className="operations-links">
-          <button className="btn" type="button" onClick={() => navigate("knowledge")}>{canOpen("onboarding") ? "Manage policies" : "View policies"}</button>
-          {canOpen("playground") && <button className="btn" type="button" onClick={() => navigate("playground")}>Search published policies</button>}
-          {canOpen("onboarding") && <button className="btn" type="button" onClick={() => navigate("onboarding")}>Setup guide</button>}
-        </div>
+        ) : (
+          <section className="overview-panel overview-recovery" role="status">
+            <strong>Operations data could not be loaded.</strong>
+            <p>Check the connection and try refreshing the overview.</p>
+            <button className="btn primary" type="button" onClick={() => void load()}>Try again</button>
+          </section>
+        )}
       </section>
     </section>
   );
