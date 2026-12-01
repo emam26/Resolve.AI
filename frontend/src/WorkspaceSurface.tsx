@@ -1,5 +1,5 @@
 import { Icon, PageHeading, conversationStateLabel, policyStatusLabel, roleLabel, type Surface } from "./DesignShell";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import {
   ApiError,
   createKnowledgePolicy,
@@ -340,9 +340,11 @@ function editorFromPolicy(policy: KnowledgePolicyDetail): PolicyEditorState {
 function KnowledgeView({ sessionId, canEdit, production }: { sessionId: string; canEdit: boolean; production:boolean }) {
   const [policies, setPolicies] = useState<KnowledgePolicySummary[]>([]);
   const [selected, setSelected] = useState<KnowledgePolicyDetail | null>(null);
+  const policyListRequest = useRef(0);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [error, setError] = useState<ViewError | null>(null);
+  const [policyListUnavailable, setPolicyListUnavailable] = useState(false);
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const [editor, setEditor] = useState<PolicyEditorState>(emptyPolicyEditor);
@@ -356,18 +358,24 @@ function KnowledgeView({ sessionId, canEdit, production }: { sessionId: string; 
   const [actionStatus, setActionStatus] = useState<string | null>(null);
 
   async function loadPolicies(nextQuery = query, nextStatus = status) {
+    const requestId = ++policyListRequest.current;
     setLoading(true);
     setError(null);
+    setPolicyListUnavailable(false);
     try {
       const response = await getKnowledgePolicies(sessionId, { query: nextQuery, status: nextStatus });
+      if (requestId !== policyListRequest.current) return;
       setPolicies(response.policies);
+      setPolicyListUnavailable(false);
       if (selected && !response.policies.some((policy) => policy.document_id === selected.document_id)) setSelected(null);
     } catch (requestError) {
+      if (requestId !== policyListRequest.current) return;
       setPolicies([]);
       setSelected(null);
+      setPolicyListUnavailable(true);
       setError(errorFrom(requestError));
     } finally {
-      setLoading(false);
+      if (requestId === policyListRequest.current) setLoading(false);
     }
   }
 
@@ -534,7 +542,7 @@ function KnowledgeView({ sessionId, canEdit, production }: { sessionId: string; 
       </form>
       <div className="grid g3 knowledge-metrics">{[["Published sources",policies.filter(p=>p.status==='published').length],["Draft / review",policies.filter(p=>['draft','indexing','testable'].includes(p.status)).length],["Other versions",policies.filter(p=>!['published','draft','indexing','testable'].includes(p.status)).length]].map(([label,value])=><div className="card metric" key={label}><div className="metric-name">{label}</div><div className="metric-value">{loading||error?'—':value}</div><div className="metric-foot">Current filtered catalog</div></div>)}</div><div className="knowledge-layout">
         <div className="policy-list card pad" aria-label="Policy catalog"><div className="section-title">Policy documents</div><div className="section-sub">Published releases and isolated drafts</div>
-          {loading && policies.length === 0 ? <div className="workspace-empty-state"><strong>Loading policies…</strong><span>Reading the authorized knowledge catalog.</span></div> : error && policies.length === 0 ? <div className="workspace-empty-state" role="status"><strong>Policy catalog unavailable</strong><span>Retry the catalog search to check again.</span></div> : policies.length === 0 ? <div className="workspace-empty-state"><strong>No policies found</strong><span>Try a different search or status filter.</span></div> : policies.map((policy) => <button className={`policy-list-item ${selected?.document_id === policy.document_id && selected.document_version === policy.document_version ? "selected" : ""}`} type="button" key={`${policy.document_id}-${policy.document_version}`} onClick={() => void openPolicy(policy)}><span><strong>{policy.title}</strong><small>{policy.document_id} · {policy.document_version}</small></span><span className="policy-meta"><b>{policy.status}</b><small>{policy.section_count} sections</small></span></button>)}
+          {loading && policies.length === 0 ? <div className="workspace-empty-state"><strong>Loading policies…</strong><span>Reading the authorized knowledge catalog.</span></div> : policyListUnavailable && policies.length === 0 ? <div className="workspace-empty-state" role="status"><strong>Policy catalog unavailable</strong><span>Retry the catalog search to check again.</span></div> : policies.length === 0 ? <div className="workspace-empty-state"><strong>No policies found</strong><span>Try a different search or status filter.</span></div> : policies.map((policy) => <button className={`policy-list-item ${selected?.document_id === policy.document_id && selected.document_version === policy.document_version ? "selected" : ""}`} type="button" key={`${policy.document_id}-${policy.document_version}`} onClick={() => void openPolicy(policy)}><span><strong>{policy.title}</strong><small>{policy.document_id} · {policy.document_version}</small></span><span className="policy-meta"><b>{policy.status}</b><small>{policy.section_count} sections</small></span></button>)}
         </div>
         <article className="policy-detail card pad" aria-live="polite">
           {detailLoading ? <div className="workspace-empty-state"><strong>Loading policy detail…</strong><span>Checking the selected version.</span></div> : selected ? <>

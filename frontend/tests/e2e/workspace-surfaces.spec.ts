@@ -8,8 +8,8 @@ const adminActor = {
   permissions: ["workspace:admin"],
 };
 
-async function installWorkspaceApi(page: Page, options: { failFirstPolicyList?: boolean } = {}) {
-  let policyListRequests = 0;
+async function installWorkspaceApi(page: Page, options: { failPolicyListUntilRetry?: boolean } = {}) {
+  let policyListRetryAllowed = false;
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -41,11 +41,10 @@ async function installWorkspaceApi(page: Page, options: { failFirstPolicyList?: 
       });
     }
     if (url.pathname === "/api/v1/knowledge/policies" && request.method() === "GET") {
-      policyListRequests += 1;
-      if (options.failFirstPolicyList && policyListRequests === 1) {
+      if (options.failPolicyListUntilRetry && !policyListRetryAllowed) {
         return fulfill({ error: { code: "service_unavailable", message: "Synthetic policy catalog unavailable.", details: {} } }, 503);
       }
-      if (options.failFirstPolicyList) return fulfill({ policies: [] });
+      if (options.failPolicyListUntilRetry) return fulfill({ policies: [] });
       return fulfill({ policies: [{
         document_id: "delivery-policy",
         document_version: "v2",
@@ -88,6 +87,7 @@ async function installWorkspaceApi(page: Page, options: { failFirstPolicyList?: 
     }
     return fulfill({ error: { code: "not_found", message: "Unhandled workspace route", details: {} } }, 404);
   });
+  return { allowPolicyListRetry: () => { policyListRetryAllowed = true; } };
 }
 
 test("workspace overview and knowledge catalog use authorized API data", async ({ page }) => {
@@ -116,7 +116,7 @@ test("workspace overview and knowledge catalog use authorized API data", async (
 });
 
 test("knowledge catalog errors are not shown as an empty result and can be retried", async ({ page }) => {
-  await installWorkspaceApi(page, { failFirstPolicyList: true });
+  const api = await installWorkspaceApi(page, { failPolicyListUntilRetry: true });
   await page.goto("/?surface=knowledge");
   await page.getByRole("button", { name: "Start Demo Workspace session" }).click();
 
@@ -124,6 +124,7 @@ test("knowledge catalog errors are not shown as an empty result and can be retri
   await expect(page.getByText("Policy catalog unavailable", { exact: true })).toBeVisible();
   await expect(page.getByText("No policies found", { exact: true })).toHaveCount(0);
 
+  api.allowPolicyListRetry();
   await page.getByRole("button", { name: "Search catalog" }).click();
   await expect(page.getByText("No policies found", { exact: true })).toBeVisible();
   await expect(page.getByText("Policy catalog unavailable", { exact: true })).toHaveCount(0);
