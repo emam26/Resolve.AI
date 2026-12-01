@@ -8,7 +8,8 @@ const adminActor = {
   permissions: ["workspace:admin"],
 };
 
-async function installWorkspaceApi(page: Page) {
+async function installWorkspaceApi(page: Page, options: { failFirstPolicyList?: boolean } = {}) {
+  let policyListRequests = 0;
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -40,6 +41,11 @@ async function installWorkspaceApi(page: Page) {
       });
     }
     if (url.pathname === "/api/v1/knowledge/policies" && request.method() === "GET") {
+      policyListRequests += 1;
+      if (options.failFirstPolicyList && policyListRequests === 1) {
+        return fulfill({ error: { code: "service_unavailable", message: "Synthetic policy catalog unavailable.", details: {} } }, 503);
+      }
+      if (options.failFirstPolicyList) return fulfill({ policies: [] });
       return fulfill({ policies: [{
         document_id: "delivery-policy",
         document_version: "v2",
@@ -107,6 +113,21 @@ test("workspace overview and knowledge catalog use authorized API data", async (
   await page.getByRole("button", { name: /delivery-policy.*v2/ }).click();
   await expect(page.getByRole("heading", { name: "delivery-policy" })).toBeVisible();
   await expect(page.getByText("Contact support for an updated estimate.", { exact: true })).toBeVisible();
+});
+
+test("knowledge catalog errors are not shown as an empty result and can be retried", async ({ page }) => {
+  await installWorkspaceApi(page, { failFirstPolicyList: true });
+  await page.goto("/?surface=knowledge");
+  await page.getByRole("button", { name: "Start Demo Workspace session" }).click();
+
+  await expect(page.getByRole("alert")).toContainText("Synthetic policy catalog unavailable.");
+  await expect(page.getByText("Policy catalog unavailable", { exact: true })).toBeVisible();
+  await expect(page.getByText("No policies found", { exact: true })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Search catalog" }).click();
+  await expect(page.getByText("No policies found", { exact: true })).toBeVisible();
+  await expect(page.getByText("Policy catalog unavailable", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
 test("overview metrics remain readable without page overflow across desktop and phone widths", async ({ page }) => {
