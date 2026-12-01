@@ -1,0 +1,199 @@
+.customer-experience, .widget-preview-page, .review-experience {
+  --experience-action: #08695f;
+  --experience-muted: #4c626d;
+  --experience-line: #c8d8d8;
+  --experience-tint: #eef7f4;
+  --experience-space: clamp(1rem, 3vw, 1.5rem);
+  min-width: 0;
+}
+
+.widget-muted {
+  margin: 0;
+  color: var(--experience-muted);
+  font-size: .875rem;
+  line-height: 1.55;
+}
+
+.widget-preview-page { max-width: 67rem; }
+.widget-preview-page .operations-heading { align-items: baseline; }
+.widget-preview-page .operations-heading a { min-height: 2.75rem; font-size: .875rem; }
+.widget-preview-layout { display: grid; gap: 2rem; align-items: start; }
+.widget-preview-guide {
+  padding: .25rem 0 .25rem 1.125rem;
+  border-inline-start: 2px solid var(--experience-line);
+  color: var(--experience-muted);
+  font-size: .9375rem;
+}
+.widget-preview-guide h2 { margin: 0; color: var(--ink); font-size: 1.125rem; }
+.widget-preview-guide p, .widget-preview-guide dl { margin: .5rem 0 0; }
+.widget-preview-guide dl > div { margin-top: 1rem; }
+.widget-preview-guide dt { font-weight: 700; color: var(--ink); }
+.widget-preview-guide dd { margin: .125rem 0 0; }
+.widget-preview-guide code { overflow-wrap: anywhere; }
+.standalone-widget {
+  align-items: start;
+  min-height: 100dvh;
+  padding: clamp(.75rem, 5vw, 3rem) max(.75rem, env(safe-area-inset-right))
+    max(.75rem, env(safe-area-inset-bottom)) max(.75rem, env(safe-area-inset-left));
+}
+.standalone-widget .customer-experience { width: min(100%, 36rem); }
+.customer-experience .chat-card.widget-frame {
+  max-width: none;
+  min-height: 0;
+  border: 1px solid var(--experience-line);
+  border-radius: .875rem;
+  box-shadow: 0 8px 28px #102b3912;
+}
+.customer-experience .chat-header.widget-head { background: var(--nav); padding: var(--experience-space); }
+.customer-experience .widget-head :is(h1, h2) { margin: 0; color: var(--white); font-size: 1.25rem; line-height: 1.25; }
+.customer-experience .widget-head p { margin: .25rem 0 0; color: #d1e5e7; font-size: .875rem; }
+.customer-experience .chat-avatar { width: 2.5rem; height: 2.5rem; border-radius: 0; background: transparent; }
+.customer-experience .widget-session, .customer-experience .conversation-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+  padding: .5rem var(--experience-space);
+  color: var(--experience-muted);
+  font-size: .8125rem;
+}
+.customer-experience :is(.widget-start, .conversation-start) { padding: var(--experience-space); }
+.widget-start h3, .customer-experience .conversation-start h3 {
+  margin: 0 0 .375rem;
+  color: var(--ink);
+  font-size: 1.125rem;
+  line-height: 1.3;
+}
+.widget-topics { display: grid; gap: .5rem; margin-top: 1rem; }
+.customer-experience .widget-topics .btn {
+  justify-content: start;
+  padding-inline: .85rem;
+  text-align: start;
+  border-color: var(--experience-line);
+}
+.widget-topics .ico { color: var(--experience-action); }
+.widget-start-footer { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-top: 1rem; }
+.widget-start-footer .widget-muted { flex: 1 1 12rem; }
+.customer-experience :is(.btn, .primary-button, .secondary-button, .send-button, summary),
+.review-experience :is(.primary-button, .secondary-button, .refund-filter-button) {
+  min-height: 2.75rem;
+  font-size: .875rem;
+}
+.customer-experience :is(.primary-button, .send-button), .review-experience .primary-button {
+  background: var(--experience-action);
+  border-color: var(--experience-action);
+}
+.customer-experience :is(.primary-button, .send-button):hover:not(:disabled),
+.review-experience .primary-button:hover:not(:disabled) { background: var(--nav); }
+.customer-experience :focus-visible, .review-experience :focus-visible { outline: 3px solid var(--experience-action); outline-offset: 2px; }
+.customer-experience :is(button, summary):active:not(:disabled), .review-experience button:active:not(:disabled) { filter: brightness(.93); }
+.customer-experience .conversation-start > div { margin-bottom: 0; }
+.customer-experience .conversation-start label, .customer-experience .message-composer label {
+  display: block;
+  color: var(--ink);
+  font-size: .875rem;
+  font-weight: 700;
+}
+.customer-experience .conversation-start label span { color: var(--experience-muted); }
+.customer-experience :is(#order-id, #message) {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: .625rem .75rem;
+  border: 1px solid #738e94;
+  border-radius: .5rem;
+  color: var(--ink);
+  background: var(--white);
+  font-size: 1rem;
+}
+.customer-experience #order-id[aria-invalid="true"] { border-color: var(--red); }
+.customer-experience .conversation-actions { flex-wrap: wrap; gap: .5rem; }
+.widget-draft-preview {
+  margin: 0;
+  padding: .625rem .75rem;
+  background: var(--experience-tint);
+  border-inline-start: 2px solid var(--experience-action);
+  color: var(--ink);
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+}
+.widget-draft-preview span { display: block; margin-top: .125rem; }
+.customer-experience .widget-error { margin: .5rem var(--experience-space); padding: .75rem; font-size: .875rem; }
+.customer-experience .conversation-start .widget-error { margin: 0; }
+.customer-experience .widget-start .widget-error { margin: .75rem 0 0; }
+.customer-experience .order-summary { padding: .875rem; background: var(--experience-tint); }
+.customer-experience .order-summary-heading { flex-wrap: wrap; }
+.customer-experience .order-facts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); }
+.customer-experience .order-facts dt { color: var(--experience-muted); text-transform: none; font-size: .8125rem; }
+.customer-experience .order-facts dd { color: var(--ink); font-size: .875rem; }
+.customer-experience .transcript {
+  padding: var(--experience-space);
+  min-height: 0;
+  max-height: min(22rem, 45dvh);
+  background: #f8faf9;
+  overflow-y: auto;
+}
+.customer-experience .transcript:focus-visible { outline-offset: -3px; }
+.customer-experience .empty-transcript { min-height: 5rem; padding-block: .5rem; }
+.customer-experience .empty-transcript .ico { color: var(--experience-action); }
+.customer-experience .empty-transcript span:last-child { color: var(--experience-muted); font-size: .875rem; }
+.customer-experience .message { max-width: 92%; overflow-wrap: anywhere; }
+.customer-experience .message-author { color: var(--experience-muted); font-size: .75rem; }
+.customer-experience .message-author time { color: inherit; }
+.customer-experience .message p { color: var(--ink); font-size: .9375rem; }
+.customer-experience .resolution-panel {
+  margin: .5rem var(--experience-space) 0;
+  color: var(--experience-muted);
+  background: var(--experience-tint);
+  font-size: .875rem;
+}
+.customer-experience .resolution-heading { align-items: center; flex-wrap: wrap; gap: .375rem; }
+.customer-experience .resolution-heading strong { font-size: .9375rem; }
+.policy-disclosure summary { align-content: center; cursor: pointer; color: var(--experience-action); font-weight: 700; }
+.policy-disclosure .citation-list { margin-top: 0; }
+.policy-disclosure .citation :is(strong, span) { font-size: .8125rem; overflow-wrap: anywhere; }
+.customer-experience .m1-state { align-items: center; margin: .5rem var(--experience-space); color: var(--experience-muted); font-size: .875rem; }
+.customer-experience .m1-state strong { font-size: .875rem; letter-spacing: 0; text-transform: none; }
+.customer-experience .m1-state p:empty { display: none; }
+.customer-experience .message-composer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; padding: .75rem var(--experience-space) var(--experience-space); }
+.customer-experience .message-composer label { grid-column: 1 / -1; }
+.customer-experience #message { min-width: 0; resize: vertical; }
+
+.review-experience .staff-header p:last-child { color: var(--experience-muted); font-size: .9375rem; }
+.review-experience .staff-login-card { box-shadow: none; }
+.review-experience .staff-login-card h2, .review-experience .refund-queue h2 { font-size: 1.125rem; margin: 0; }
+.review-experience .refund-queue h2 { padding: .875rem 1rem; border-bottom: 1px solid var(--experience-line); }
+.review-experience .refund-toolbar, .review-experience .refund-policy-note { flex-wrap: wrap; }
+.review-experience .refund-policy-note { font-size: .875rem; }
+.review-experience .refund-policy-note strong { font-size: inherit; text-transform: none; letter-spacing: 0; }
+.review-experience .refund-grid { grid-template-columns: minmax(0, 1fr); align-items: start; }
+.review-experience :is(.refund-card, .refund-queue) { border-color: var(--experience-line); box-shadow: none; }
+.review-experience .refund-item { padding: .875rem 1rem; color: var(--ink); font-size: .875rem; }
+.review-experience .refund-item:focus-visible, .review-experience .refund-filter-button:focus-visible { outline-offset: -3px; }
+.review-queue-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .375rem 1rem; }
+.review-reference, .review-reason { display: block; color: var(--experience-muted); overflow-wrap: anywhere; }
+.review-reference { font-size: .75rem; }
+.review-experience .refund-card { padding: var(--experience-space); overflow-wrap: anywhere; }
+.review-experience .refund-card-header { flex-wrap: wrap; }
+.review-experience .refund-card-header h2 { font-size: 1.25rem; margin: 0; }
+.review-experience .refund-card-meta { color: var(--experience-muted); font-size: .8125rem; }
+.review-experience .refund-total { color: var(--ink); font-size: 2rem; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.review-experience .refund-total span { font-size: .875rem; }
+.review-experience .refund-card-details.refund-sections { display: block; border-block: 1px solid var(--experience-line); }
+.review-experience .refund-card-details > div { display: grid; grid-template-columns: minmax(5.5rem, .5fr) minmax(0, 1fr); border: 0; padding: .625rem 0; color: var(--ink); font-size: .875rem; }
+.review-experience .refund-card-details dt { color: var(--experience-muted); }
+.review-experience .refund-card-details dd { margin: 0; font-weight: 600; }
+.review-experience .refund-closed-state { color: var(--experience-muted); font-size: .875rem; }
+.review-experience .refund-actions { flex-wrap: wrap; }
+
+@media (min-width: 67rem) {
+  .widget-preview-layout { grid-template-columns: minmax(0, 36rem) minmax(0, 1fr); gap: 2.5rem; }
+  .review-experience .refund-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+}
+@media (max-width: 28rem) {
+  .customer-experience .message-composer { grid-template-columns: minmax(0, 1fr); }
+  .customer-experience .send-button { justify-self: end; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .customer-experience *, .widget-preview-page *, .review-experience * { transition: none; scroll-behavior: auto; }
+}

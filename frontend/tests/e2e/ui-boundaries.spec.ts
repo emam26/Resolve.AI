@@ -217,6 +217,7 @@ test("customer gets grounded citations and safely hands off unsupported question
   await widget.getByLabel("Your message").fill("Are delivery dates guaranteed?");
   await widget.getByRole("button", { name: "Send message" }).click();
   await expect(widget.getByText("Grounded answer", { exact: true })).toBeVisible();
+  await widget.getByText("View 1 policy source", { exact: true }).click();
   await expect(widget.getByText(/shipping-policy.*v1/)).toBeVisible();
   await expect(widget.getByText(/lexical.*deterministic/)).toBeVisible();
 
@@ -228,7 +229,7 @@ test("customer gets grounded citations and safely hands off unsupported question
   await widget.getByRole("button", { name: "Request human support" }).click();
   await expect(widget.getByText("Human support requested", { exact: true })).toBeVisible();
   await expect(widget.getByRole("button", { name: "Request human support" })).toHaveCount(0);
-  await expect(widget.getByLabel("Your message")).toBeDisabled();
+  await expect(widget.getByLabel("Your message")).toHaveCount(0);
 });
 
 test("customer can verify the owned order before opening a conversation", async ({ page }) => {
@@ -262,7 +263,7 @@ test("staff takeover, refund rejection, and resolution leave closed records read
   await expect(staff.getByRole("button", { name: "Approve for external action" })).toHaveCount(0);
   await staff.getByRole("button", { name: /conv_e2e/ }).click();
   await staff.getByRole("button", { name: "Claim conversation" }).click();
-  await expect(staff.locator('section[aria-labelledby="staff-conversation-title"]').getByText("HUMAN_ACTIVE", { exact: true })).toBeVisible();
+  await expect(staff.locator('section[aria-labelledby="staff-conversation-title"]').getByText("Support handling", { exact: true })).toBeVisible();
 
   await staff.getByRole("textbox", { name: "Staff reply" }).fill("A support agent is reviewing the synthetic order.");
   await staff.getByRole("button", { name: "Send staff reply" }).click();
@@ -284,7 +285,7 @@ test("staff takeover, refund rejection, and resolution leave closed records read
   await approval.getByRole("button", { name: "Start Demo Approver session" }).click();
   await expect(approval.locator(".refund-card").getByText("refund_e2e", { exact: true })).toBeVisible();
   await approval.getByRole("button", { name: "Reject" }).click();
-  await expect(approval.locator(".refund-card").getByText("REJECTED", { exact: true })).toBeVisible();
+  await expect(approval.locator(".refund-card").getByText("Declined", { exact: true })).toBeVisible();
   await expect(approval.getByRole("button", { name: "Reject", exact: true })).toHaveCount(0);
   await expect(approval.getByRole("button", { name: "Approve for external action" })).toHaveCount(0);
   await expect(approval.getByText("This review is closed; no payment operation was performed.", { exact: true })).toBeVisible();
@@ -294,6 +295,49 @@ test("staff takeover, refund rejection, and resolution leave closed records read
   await expect(staff.getByText("Conversation resolved", { exact: true })).toBeVisible();
   await expect(staff.getByRole("textbox", { name: "Staff reply" })).toHaveCount(0);
   await expect(staff.getByRole("button", { name: "Resolve", exact: true })).toHaveCount(0);
+});
+
+test("refund review recovers from an unavailable queue without showing an empty state", async ({ page }) => {
+  await installSyntheticApi(page);
+  await page.route("**/api/v1/refunds", (route) => route.abort("failed"), { times: 1 });
+  await page.goto("/?surface=refunds");
+  await page.getByRole("button", { name: "Start Demo Approver session" }).click();
+  await expect(page.getByRole("alert")).toContainText("Reviews unavailable");
+  await expect(page.getByText("No pending reviews")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Approve for external action" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Refresh reviews" }).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /order_1001.*\$25.00/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "Approve for external action" })).toBeEnabled();
+});
+
+test("inbox distinguishes a failed fetch from an empty filter and recovers from either", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installSyntheticApi(page);
+  await page.route("**/api/v1/support/inbox", (route) => route.abort("failed"), { times: 1 });
+  await page.goto("/?surface=support");
+  await page.getByRole("button", { name: "Start Demo Support session" }).click();
+  await expect(page.getByRole("alert")).toContainText("Inbox unavailable");
+  await expect(page.getByText("No queued conversations")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Refresh inbox" }).click();
+  const queue = page.getByRole("complementary", { name: "Support conversation queue" });
+  const conversation = queue.getByRole("button", { name: /conv_e2e/ });
+  await expect(conversation).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  const search = queue.getByRole("searchbox", { name: "Search conversations" });
+  await search.fill("unmatched synthetic order");
+  await expect(queue.getByRole("status")).toHaveText("No matching conversations");
+  await expect(page.getByText("Open conversation is outside the current filters.")).toBeVisible();
+  await queue.getByRole("button", { name: "Clear filters" }).click();
+  await expect(search).toHaveValue("");
+  await expect(queue.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
+  await expect(conversation).toBeVisible();
+  await conversation.click();
+  await expect(page.getByRole("heading", { name: "customer_001" })).toBeFocused();
+  await page.getByRole("button", { name: "Back to inbox" }).click();
+  await expect(search).toBeFocused();
 });
 
 test("keeps loading controls labelled and reports a customer API network failure", async ({ page }) => {

@@ -236,16 +236,17 @@ test("customer can correct a question, see grounded evidence, and hand off an un
   await expect(grounded).toContainText("Grounded answer");
   await expect(grounded).toContainText("semantic");
   await expect(grounded).toContainText("deterministic");
-  await expect(grounded).toContainText("shipping-policy · v2");
+  await grounded.getByText("View 1 policy source", { exact: true }).click();
+  await expect(grounded.getByText("shipping-policy · v2", { exact: true })).toBeVisible();
   await expect(grounded).toContainText("Delivery estimates · release-2026-01");
-  await expect(widget.locator(".conversation-meta .state-badge")).toContainText("AI_ACTIVE");
+  await expect(widget.locator(".conversation-meta .state-badge")).toContainText("AI support active");
 
   await messageBox.fill("Where do I update my login email address?");
   await widget.getByRole("button", { name: "Send message" }).click();
   await expect(widget.locator(".resolution-panel")).toContainText("Human review recommended");
   await widget.getByRole("button", { name: "Request human support" }).click();
   await expect(widget.locator(".m1-state")).toContainText("Human support requested");
-  await expect(messageBox).toBeDisabled();
+  await expect(messageBox).toHaveCount(0);
   await expect(widget.getByRole("button", { name: "Request human support" })).toHaveCount(0);
 });
 
@@ -298,7 +299,7 @@ test("a failed refund request can retry with the same idempotency key and close 
   await expect(approval.locator(".refund-card").getByText("refund_sim_001", { exact: true })).toBeVisible();
   await approval.getByRole("button", { name: "Approve for external action" }).click();
   const refundCard = approval.locator(".refund-card").filter({ hasText: "refund_sim_001" });
-  await expect(refundCard).toContainText("APPROVED_EXTERNAL_ACTION_REQUIRED");
+  await expect(refundCard).toContainText("Approved — action required");
   await expect(refundCard).toContainText("no payment operation was performed");
   await expect(refundCard.getByRole("button", { name: "Approve for external action" })).toHaveCount(0);
 });

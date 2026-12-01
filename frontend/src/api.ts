@@ -103,11 +103,10 @@ export interface RefundListResponse {
 }
 
 export interface OpsActivity {
-  activity_id: string;
+  conversation_id: string;
   kind: string;
-  label: string;
+  state: string;
   occurred_at: string | null;
-  conversation_id?: string | null;
 }
 
 export interface OpsSummary {
@@ -494,11 +493,10 @@ export function getOpsSummary(sessionId: string): Promise<OpsSummary> {
     resolved_conversations: raw.resolved_conversations,
     pending_refund_reviews: raw.pending_refund_reviews,
     recent_activity: raw.recent_activity.map((item) => ({
-      activity_id: item.conversation_id,
-      kind: item.activity_type,
-      label: `${item.conversation_id} · ${item.state}`,
-      occurred_at: item.last_activity_at,
       conversation_id: item.conversation_id,
+      kind: item.activity_type,
+      state: item.state,
+      occurred_at: item.last_activity_at,
     })),
   }));
 }

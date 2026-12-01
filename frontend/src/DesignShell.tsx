@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { icons } from "./icons";
 export const groups = [
   ["Operations", [["overview","Overview","grid"],["support","Conversations","inbox"],["tickets","Support tickets","receipt"],["refunds","Refund approvals","shield"],["orders","Orders","bag"]]],
@@ -50,7 +50,86 @@ export function messageAuthorLabel(authorType:string, production=false):string {
   return ({customer: "You", assistant: "ResolveAI", staff: "Support"} as Record<string,string>)[authorType] ?? authorType;
 }
 export function DesignShell({surface,navigate,children,actor,handoffs,pending,allowed,production}:{surface:Surface;navigate:(s:Surface)=>void;children:ReactNode;actor?:string;handoffs?:number;pending?:number;allowed?:Surface[];production?:boolean}) {
-  const [mobile,setMobile]=useState(false);
-  const title=groups.flatMap(([,items])=>[...items]).find(([id])=>id===surface)?.[1] ?? "Overview";
-  return <div className={`app-shell ${production ? "production" : "demo"}`}><div className={`overlay-mobile ${mobile?'show':''}`} onClick={()=>setMobile(false)}/><aside className={`sidebar ${mobile?'open':''}`}><div className="brand"><img className="shell-brand" src="/branding/resolveai-logo-dark.svg" alt="ResolveAI"/><div className="namestack brandsub">CUSTOMER OPERATIONS</div></div><div className="workspace-pill" aria-label="Current workspace"><div className="ws-icon" aria-hidden="true"><Icon name="store" size={17}/></div><div className="ws-meta"><b>ShopEase Workspace</b><span>{production ? "Merchant workspace" : "Synthetic merchant · local pilot"}</span></div><Icon name="chevron" size={14}/></div><nav aria-label="Application surfaces">{groups.map(([group,items])=><div key={group}><div className="navlabel">{group}</div>{items.filter(([id])=>!allowed||allowed.includes(id)).map(([id,label,ico])=><button key={id} className={`navbtn ${surface===id?'current':''}`} aria-current={surface===id?'page':undefined} title={label} onClick={()=>{navigate(id);setMobile(false)}}><Icon name={ico} size={18}/><span className="navtext">{label}</span>{id==='support'&&handoffs!==undefined&&handoffs>0?<span className="count">{handoffs}</span>:id==='refunds'&&pending!==undefined&&pending>0?<span className="count">{pending}</span>:null}</button>)}</div>)}</nav><div className="sidebar-bottom"><div className="pill-sidebar"><Icon name="shield" size={16}/> {production ? "Review-only refunds" : "Read-only commerce pilot"}</div><div className="mini">{production ? "Role-based access. Refund approvals never move money from this console." : "Local synthetic data. Refund approvals never move money from this console."}</div></div></aside><main className="main"><div className="topbar"><div className="crumb"><button className="btn sm square mobile-menu-btn" aria-label="Open navigation" aria-expanded={mobile} onClick={()=>setMobile(!mobile)}><Icon name="menu"/></button><span>Workspace</span><Icon name="chevron" size={12}/><b>{title}</b></div><div className="top-right"><span className="demo-chip">{production?"SIGNED IN":"LOCAL SYNTHETIC DEMO"}</span><span className="session-role">{actor??'Not signed in'}</span>{(!allowed||allowed.includes("widget-preview"))&&<button className="btn sm square" title="Preview customer widget" aria-label="Preview customer widget" onClick={()=>navigate('widget-preview')}><Icon name="chat"/></button>}<div className="avatar" aria-label={actor??'No session'}>{actor?.slice(0,2).toUpperCase()??'RA'}</div></div></div><div className="content">{children}</div></main></div>
+  const [mobile, setMobile] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const main = useRef<HTMLElement>(null);
+  const title = groups.flatMap(([, items]) => [...items]).find(([id]) => id === surface)?.[1] ?? "Overview";
+
+  useEffect(() => {
+    if (!mobile) return;
+    closeButton.current?.focus();
+    const screen = window.matchMedia("(max-width: 700px)");
+    const onResize = () => { if (!screen.matches) setMobile(false); };
+    screen.addEventListener("change", onResize);
+    return () => screen.removeEventListener("change", onResize);
+  }, [mobile]);
+
+  function closeMobileMenu(focusDestination = false) {
+    setMobile(false);
+    requestAnimationFrame(() => {
+      const heading = focusDestination ? main.current?.querySelector<HTMLElement>(".content h1, .content h2") : null;
+      if (heading) {
+        heading.tabIndex = -1;
+        heading.focus();
+      } else {
+        menuButton.current?.focus();
+      }
+    });
+  }
+
+  return (
+    <div className={`app-shell ${production ? "production" : "demo"}`}>
+      {mobile && <button className="overlay-mobile show" aria-label="Dismiss navigation" tabIndex={-1} onClick={() => closeMobileMenu()} />}
+      <aside id="workspace-navigation" className={`sidebar ${mobile ? "open" : ""}`} onKeyDown={(event) => {
+        if (mobile && event.key === "Escape") {
+          event.preventDefault();
+          closeMobileMenu();
+        }
+      }}>
+        <button ref={closeButton} className="btn mobile-nav-close" type="button" onClick={() => closeMobileMenu()}>Close navigation</button>
+        <div className="brand"><img className="shell-brand" src="/branding/resolveai-logo-dark.svg" alt="ResolveAI"/><div className="namestack brandsub">Customer operations</div></div>
+        <div className="workspace-pill" aria-label="Current workspace">
+          <div className="ws-icon" aria-hidden="true"><Icon name="store" size={17} /></div>
+          <div className="ws-meta"><b>ShopEase Workspace</b><span>{production ? "Merchant workspace" : "Fictional merchant"}</span></div>
+        </div>
+        <nav aria-label="Application surfaces">
+          {groups.map(([group, items]) => {
+            const visible = items.filter(([id]) => !allowed || allowed.includes(id));
+            return visible.length > 0 && <div key={group}>
+              <div className="navlabel">{group}</div>
+              {visible.map(([id, label, icon]) => {
+                const count = id === "support" ? handoffs : id === "refunds" ? pending : undefined;
+                return <button key={id} className={`navbtn ${surface === id ? "current" : ""}`} aria-current={surface === id ? "page" : undefined} aria-label={label} title={label} type="button" onClick={() => {
+                  navigate(id);
+                  if (mobile) closeMobileMenu(true);
+                }}>
+                  <Icon name={icon} size={18} /><span className="navtext">{label}</span>
+                  {count !== undefined && count > 0 && <span className="count" aria-hidden="true">{count}</span>}
+                </button>;
+              })}
+            </div>;
+          })}
+        </nav>
+        <div className="sidebar-bottom"><div className="mini">Refund approvals are recorded for external action.</div></div>
+      </aside>
+      <main ref={main} className="main" inert={mobile}>
+        <div className="topbar">
+          <div className="crumb">
+            <button ref={menuButton} className="btn sm square mobile-menu-btn" type="button" aria-label="Open navigation" aria-expanded={mobile} aria-controls="workspace-navigation" onClick={() => setMobile(true)}><Icon name="menu" /></button>
+            <span className="project-label">ResolveAI</span>
+            <Icon name="chevron" size={12} />
+            <b>{title}</b>
+          </div>
+          <div className="top-right">
+            <span className="demo-chip">{production ? "SIGNED IN" : "LOCAL SYNTHETIC DEMO"}</span>
+            <span className="session-role">{actor ?? "Not signed in"}</span>
+            {(!allowed || allowed.includes("widget-preview")) && <button className="btn sm square" type="button" title="Preview customer widget" aria-label="Preview customer widget" onClick={() => navigate("widget-preview")}><Icon name="chat" /></button>}
+            <div className="avatar" aria-label={actor ?? "No session"}>{actor?.slice(0, 2).toUpperCase() ?? "RA"}</div>
+          </div>
+        </div>
+        <div className="content">{children}</div>
+      </main>
+    </div>
+  );
 }

@@ -9,7 +9,7 @@ test("capture the running synthetic owner walkthrough surfaces", async ({ page }
 
   await page.goto("/?surface=overview");
   await page.getByRole("button", { name: "Start Demo Workspace session" }).click();
-  await expect(page.getByRole("heading", { name: /Welcome,/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /^Welcome, .+\.$/ })).toBeVisible();
   await page.screenshot({ path: "../docs/uat/screenshots/workspace-overview.png", fullPage: true });
 
   await page.getByRole("button", { name: "Knowledge base" }).click();

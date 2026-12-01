@@ -88,7 +88,12 @@ test("workspace overview and knowledge catalog use authorized API data", async (
   await installWorkspaceApi(page);
   await page.goto("/?surface=overview");
   await page.getByRole("button", { name: "Start Demo Workspace session" }).click();
-  await expect(page.getByRole("heading", { name: /Welcome,/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /^Welcome, .+\.$/ })).toBeVisible();
+  await expect(page.locator(".crumb")).toContainText("ResolveAI");
+  await expect(page.getByText("LOCAL SYNTHETIC DEMO", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "One workspace for support, knowledge, and refund review." })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open inbox" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Test AI" })).toHaveCount(0);
   await expect(page.getByText("Total conversations: 4", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Knowledge base" }).click();
   await expect(page.getByRole("heading", { name: "Knowledge base" })).toBeVisible();
@@ -109,12 +114,16 @@ test("widget-only mode does not expose staff surfaces", async ({ page }) => {
 test("workspace surfaces read from the local API", async ({ page }) => {
   await page.goto("/?surface=overview");
   await page.getByRole("button", { name: "Start Demo Workspace session" }).click();
-  await expect(page.getByRole("heading", { name: /Welcome,/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /^Welcome, .+\.$/ })).toBeVisible();
   await expect(page.getByText(/^Total conversations: \d+$/)).toBeVisible();
   await page.getByRole("button", { name: "Knowledge base" }).click();
   await expect(page.getByText("delivery-policy · v2", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: /delivery-policy.*v2/ }).click();
   await expect(page.getByText("A delivery investigation may be opened", { exact: false })).toBeVisible();
+  await page.getByRole("navigation", { name: "Application surfaces" }).getByRole("button", { name: "Overview" }).click();
+  await page.getByRole("button", { name: "Open inbox" }).click();
+  await page.getByRole("button", { name: "Start Demo Support session" }).click();
+  await expect(page.getByRole("button", { name: "Handoff", exact: true })).toHaveAttribute("aria-pressed", "true");
 });
 
 test("actual policy API enforces admin lifecycle and fails closed without an index updater", async ({ request }) => {

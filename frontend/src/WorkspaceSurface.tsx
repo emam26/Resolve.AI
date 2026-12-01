@@ -1,4 +1,4 @@
-import { Icon, PageHeading, policyStatusLabel, roleLabel, type Surface } from "./DesignShell";
+import { Icon, PageHeading, conversationStateLabel, policyStatusLabel, roleLabel, type Surface } from "./DesignShell";
 import { FormEvent, useEffect, useState } from "react";
 import {
   ApiError,
@@ -36,6 +36,8 @@ interface WorkspaceSurfaceProps {
   onLogout: () => void;
   isLoggingOut: boolean;
   navigate: (surface: Surface) => void;
+  openHandoffs: () => void;
+  allowed?: Surface[];
   production: boolean;
 }
 
@@ -96,9 +98,11 @@ function ViewNotice({ error }: { error: ViewError }) {
   );
 }
 
-function OverviewView({ sessionId, navigate, name, production }: { sessionId: string; navigate: (s:Surface)=>void; name:string; production:boolean }) {
+function OverviewView({ sessionId, actorName, navigate, openHandoffs, allowed }: {
+  sessionId: string;
+  actorName: string;
+} & Pick<WorkspaceSurfaceProps, "navigate" | "openHandoffs" | "allowed">) {
   const [summary, setSummary] = useState<OpsSummary | null>(null);
-  const [published,setPublished]=useState<number|null>(null);
   const [error, setError] = useState<ViewError | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -107,7 +111,6 @@ function OverviewView({ sessionId, navigate, name, production }: { sessionId: st
     setError(null);
     try {
       setSummary(await getOpsSummary(sessionId));
-      try {setPublished((await getKnowledgePolicies(sessionId,{query:"",status:"published"})).total);} catch {setPublished(null);}
     } catch (requestError) {
       setSummary(null);
       setError(errorFrom(requestError));
@@ -118,7 +121,82 @@ function OverviewView({ sessionId, navigate, name, production }: { sessionId: st
 
   useEffect(() => { void load(); }, [sessionId]);
 
-  return <section className="workspace-view" aria-label="Operations overview"><PageHeading title={`Welcome, ${name}.`} subtitle="See what needs attention across support, knowledge, and your store connection." actions={<><button className="btn" onClick={()=>navigate('support')}><Icon name="inbox"/> Open inbox</button><button className="btn primary" onClick={()=>navigate('playground')}><Icon name="flask"/> Test AI</button></>}/><div className="flag warning"><Icon name="info"/><span><b>Local synthetic pilot.</b> No live Shopify, payment or qualified hosted model connection is asserted.</span></div><div className="pilot-banner"><div><div className="eyebrow" style={{color:'#64dfc4'}}>MERCHANT PILOT</div><h2>One connected workflow. Real evidence. Human control.</h2><p>Connect your store, publish trusted policies, answer customers, and resolve escalations—with refund execution remaining in your own system.</p></div><button className="btn primary" onClick={()=>navigate('onboarding')}><Icon name="arrow"/> Finish setup</button></div>{error&&<ViewNotice error={error}/>}<div className="grid g4" style={{marginBottom:17}}>{[['Active conversations',summary?.active_conversations,'Currently in progress','chat'],['Handoffs queued',summary?.waiting_for_human,'Awaiting an assigned agent','headset'],['Refunds awaiting review',summary?.pending_refund_reviews,'No payment action taken','shield'],['Published policy sources',published,'Published catalog entries','book']].map(([label,value,note,ico])=><div className="card metric" key={label}><div className="metric-name">{label}</div><div className="metric-icon"><Icon name={String(ico)}/></div><div className="metric-value">{value??'—'}</div><div className="metric-foot">{note}</div></div>)}</div><div className="grid g73"><section className="card pad"><div className="section-head"><div><div className="section-title">Support activity</div><div className="section-sub">Current authorized snapshot · weekly series unavailable</div></div><button className="btn sm" onClick={()=>void load()} disabled={loading}>{loading?'Refreshing…':'Refresh overview'}</button></div><div className="snapshot-chart">{[['Active',summary?.active_conversations],['Waiting for human',summary?.waiting_for_human],['Resolved',summary?.resolved_conversations]].map(([label,count])=><div key={label}><span>{label}</span><div className="progress-track"><span style={{width:`${summary&&typeof count==='number'?Math.min(100,count/Math.max(1,summary.total_conversations)*100):0}%`}}/></div><b>{count??'—'}</b></div>)}</div><p className="helper">Total conversations: {summary?.total_conversations??'—'}</p></section><section className="card pad"><div className="section-title">Needs your attention</div><div className="section-sub">Queues connected to the core workflow</div><div className="stack" style={{marginTop:18}}>{[['inbox',`${summary?.waiting_for_human??'—'} human handoffs`,'Customer waiting for an agent','support','Open'],['shield',`${summary?.pending_refund_reviews??'—'} pending refund reviews`,'Decision and execution remain separate','refunds','Review'],['book','Policy management','Index, test and publish','knowledge','Manage']].map(([icon,title,sub,route,button])=><div className="info-card" key={route}><div className="tile-icon"><Icon name={icon}/></div><div style={{flex:1}}><strong>{title}</strong><p>{sub}</p></div><button className="btn sm" onClick={()=>navigate(route as Surface)}>{button}</button></div>)}</div></section></div><div className="grid g73" style={{marginTop:17}}><section className="card pad"><div className="section-head"><div><div className="section-title">Recent customer conversations</div><div className="section-sub">Activity returned by the authorized workspace API</div></div><button className="link" onClick={()=>navigate('support')}>View inbox →</button></div><div className="tablewrap"><table className="table"><thead><tr><th>Conversation</th><th>Activity</th><th>Time</th></tr></thead><tbody>{summary?.recent_activity.map(item=><tr key={item.activity_id}><td className="maincell">{item.label}</td><td>{item.kind}</td><td>{formatDate(item.occurred_at)}</td></tr>)}</tbody></table></div>{!summary?.recent_activity.length&&<p className="helper">{loading?'Loading overview…':'No recent activity returned.'}</p>}</section><section className="card pad"><div className="section-title">Pilot readiness</div><div className="section-sub">Backend gates, not decorative checkmarks</div>{[['Shopify access','Not connected'],['Published knowledge',published===null?'Not verified':`${published} catalog entries`],['Staff permissions','Local authenticated demo session'],['Widget installation','Local preview only']].map(([label,sub],i)=><div className="checkline" key={label}><div className={`checkball ${i===1&&published!==null?'':'wait'}`}><Icon name={i===1&&published!==null?'check':'clock'}/></div><div className="desc"><strong>{label}</strong><span>{sub}</span></div></div>)}</section></div></section>;
+  const canOpen = (surface: Surface) => !allowed || allowed.includes(surface);
+
+  return (
+    <section className="workspace-view operations-overview" aria-labelledby="operations-title">
+      <header className="operations-heading">
+        <div>
+          <p className="eyebrow accent">RESOLVEAI / MERCHANT OPERATIONS</p>
+          <h1 className="heading" id="operations-title">Welcome, {actorName}.</h1>
+          <p className="operations-note">See what needs attention across support, knowledge, and your workspace.</p>
+        </div>
+        <button className="btn" type="button" onClick={() => void load()} disabled={loading}>
+          {loading ? "Refreshing…" : "Refresh overview"}
+        </button>
+      </header>
+
+      {error && <div className="notice error" role="alert">
+        <strong>Overview unavailable</strong>
+        <span>{error.message} Use Refresh overview to try again.</span>
+      </div>}
+      {loading && !summary && <p role="status" className="operations-note">Loading support overview…</p>}
+
+      <section className="pilot-banner" aria-labelledby="overview-pilot-title">
+        <div>
+          <div className="eyebrow" style={{ color: "#64dfc4" }}>MERCHANT PILOT</div>
+          <h2 id="overview-pilot-title">One workspace for support, knowledge, and refund review.</h2>
+          <p>Check customer handoffs, find published policy guidance, and review refund requests. Approval records still require a separate human action.</p>
+        </div>
+        {canOpen("onboarding") && <button className="btn primary" type="button" onClick={() => navigate("onboarding")}><Icon name="arrow" /> Finish setup</button>}
+      </section>
+
+      <section className="operations-section" aria-labelledby="queues-title" aria-busy={loading}>
+        <h2 id="queues-title">Work queues</h2>
+        <dl className="operations-queues">
+          <div className="operations-queue">
+            <dt>Waiting for support</dt>
+            <dd className="operations-count">{summary?.waiting_for_human ?? "—"}</dd>
+            {canOpen("support") && <dd><button className="btn primary" type="button" onClick={openHandoffs}>Open inbox</button></dd>}
+          </div>
+          <div className="operations-queue">
+            <dt>Refunds awaiting review</dt>
+            <dd className="operations-count">{summary?.pending_refund_reviews ?? "—"}</dd>
+            {canOpen("refunds") && <dd><button className={canOpen("support") ? "btn" : "btn primary"} type="button" onClick={() => navigate("refunds")}>Review refunds</button></dd>}
+          </div>
+        </dl>
+      </section>
+
+      <section className="operations-section" aria-labelledby="activity-title" aria-busy={loading}>
+        <h2 id="activity-title">Recent activity</h2>
+        {summary && <p className="operations-note">
+          <span>Total conversations: {summary.total_conversations}</span>
+          <span>{summary.active_conversations} in progress</span>
+          <span>{summary.resolved_conversations} resolved</span>
+        </p>}
+        {!!summary?.recent_activity.length && <div className="tablewrap">
+          <table className="table operations-table">
+            <thead><tr><th scope="col">Conversation</th><th scope="col">Event</th><th scope="col">When</th></tr></thead>
+            <tbody>{summary.recent_activity.map((item) => <tr key={item.conversation_id}>
+              <td className="maincell">{item.conversation_id}<small>{conversationStateLabel(item.state, true)}</small></td>
+              <td>{item.kind === "conversation_created" ? "Conversation opened" : item.kind === "message" ? "Message" : item.kind}</td>
+              <td>{item.occurred_at ? <time dateTime={item.occurred_at}>{formatDate(item.occurred_at)}</time> : "Not available"}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>}
+        {summary && summary.recent_activity.length === 0 && <p className="operations-note">No conversation activity yet.</p>}
+      </section>
+
+      <section className="operations-section" aria-labelledby="policies-title">
+        <h2 id="policies-title">Support policies</h2>
+        <div className="operations-links">
+          <button className="btn" type="button" onClick={() => navigate("knowledge")}>{canOpen("onboarding") ? "Manage policies" : "View policies"}</button>
+          {canOpen("playground") && <button className="btn" type="button" onClick={() => navigate("playground")}>Search published policies</button>}
+          {canOpen("onboarding") && <button className="btn" type="button" onClick={() => navigate("onboarding")}>Setup guide</button>}
+        </div>
+      </section>
+    </section>
+  );
 
 }
 
@@ -422,7 +500,7 @@ export default function WorkspaceSurface(props: WorkspaceSurfaceProps) {
           {props.isLoggingOut ? "Ending..." : "End session"}
         </button>
       </div>
-      {props.activeSurface === "overview" && <OverviewView sessionId={sessionId} navigate={props.navigate} name={props.session.actor.display_name} production={props.production} />}
+      {props.activeSurface === "overview" && <OverviewView sessionId={sessionId} actorName={props.session.actor.display_name} navigate={props.navigate} openHandoffs={props.openHandoffs} allowed={props.allowed} />}
       {props.activeSurface === "knowledge" && <KnowledgeView sessionId={sessionId} canEdit={props.session.actor.role === "merchant_admin"} production={props.production} />}
       {(props.activeSurface === "team" || props.activeSurface === "settings") && <TeamView sessionId={sessionId} surface={props.activeSurface} production={props.production} />}
     </>

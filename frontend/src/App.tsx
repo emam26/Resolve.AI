@@ -1,4 +1,4 @@
-import { FormEvent, useState, useEffect } from "react";
+import { FormEvent, useState, useEffect, useRef } from "react";
 import {
   ApiError,
   AppendMessageResponse,
@@ -30,6 +30,7 @@ import WorkspaceSurface, { WorkspaceSurfaceName } from "./WorkspaceSurface";
 import "./styles.css";
 import "./reference.css";
 import "./redesign.css";
+import "./customer-experience.css";
 import {
   DesignShell,
   Icon,
@@ -48,6 +49,7 @@ type NoticeKind = "error" | "denial";
 interface Notice {
   kind: NoticeKind;
   message: string;
+  code?: string;
 }
 
 type AppSurface = Surface;
@@ -57,6 +59,7 @@ function noticeFromError(error: unknown): Notice {
     return {
       kind: error.status === 401 || error.status === 403 || error.status === 404 ? "denial" : "error",
       message: error.message,
+      code: error.code,
     };
   }
   return { kind: "error", message: productionMode ? "Something went wrong while contacting ResolveAI." : "Something went wrong while contacting the local API." };
@@ -84,6 +87,19 @@ const rolePages: Record<string, Surface[]> = {
   merchant_admin: ["overview","knowledge","playground","evaluations","onboarding","integrations","team","audit","settings"],
   customer: [],
 };
+const inboxFilters = ["All", "Handoff", "Human", "AI"] as const;
+type InboxFilter = typeof inboxFilters[number];
+const inboxStates = { Handoff: "HANDOFF_QUEUED", Human: "HUMAN_ACTIVE", AI: "AI_ACTIVE" };
+const customerTopics = [
+  { title: "Track an order", icon: "bag", order: "order_1001", text: "What is the status of my order?" },
+  { title: "Ask about returns", icon: "book", order: "", text: "What is your return policy?" },
+  { title: "Contact support", icon: "chat", order: "", text: "I would like to speak to a person." },
+] as const;
+
+function matchesInboxState(state: string, filter: InboxFilter): boolean {
+  return filter === "All" || inboxStates[filter] === state;
+}
+
 export default function App() {
   const [identity,setIdentity] = useState<DemoLoginResponse|null>(null);
   const [username,setUsername] = useState(""); const [password,setPassword] = useState("");
@@ -103,7 +119,10 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
   const widgetOnly = productionIdentity ? productionIdentity.actor.role === "customer" : querySurface === "widget";
   const allowed = productionIdentity ? rolePages[productionIdentity.actor.role] ?? [] : undefined;
   const [inboxSearch, setInboxSearch] = useState("");
-  const [inboxFilter, setInboxFilter] = useState("All");
+  const [inboxFilter, setInboxFilter] = useState<InboxFilter>("All");
+  const inboxSearchInput = useRef<HTMLInputElement>(null);
+  const staffConversationHeading = useRef<HTMLHeadingElement>(null);
+  const backToInboxButton = useRef<HTMLButtonElement>(null);
   const [selectedRefundId, setSelectedRefundId] = useState<string | null>(null);
   const [caseOrder, setCaseOrder] = useState<{caseId:string;order:OrderSummary} | null>(null);
   const [caseOrderLoading, setCaseOrderLoading] = useState(false);
@@ -116,6 +135,10 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
   const [orderId, setOrderId] = useState(productionIdentity ? "" : "order_1001");
   const [orderSummary, setOrderSummary] = useState<OrderSummary | null>(null);
   const [draft, setDraft] = useState("");
+  const customerOrder = useRef<HTMLInputElement>(null);
+  const customerMessage = useRef<HTMLTextAreaElement>(null);
+  const customerTranscript = useRef<HTMLDivElement>(null);
+  const customerStatus = useRef<HTMLDivElement>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [isStarting, setIsStarting] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
@@ -127,6 +150,7 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
   const [selectedSupportConversationId, setSelectedSupportConversationId] = useState<string | null>(null);
   const [staffDraft, setStaffDraft] = useState("");
   const [staffNotice, setStaffNotice] = useState<Notice | null>(null);
+  const [inboxLoadError, setInboxLoadError] = useState<Notice | null>(null);
   const [supportRefundAmount, setSupportRefundAmount] = useState("25.00");
   const [supportRefundReason, setSupportRefundReason] = useState("Delivery delay review");
   const [supportRefundNotice, setSupportRefundNotice] = useState<string | null>(null);
@@ -139,11 +163,13 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
   const [isResolving, setIsResolving] = useState(false);
   const [approverSession, setApproverSession] = useState<DemoLoginResponse | null>(productionIdentity?.actor.role === "refund_approver" ? productionIdentity! : null);
   const [refunds, setRefunds] = useState<RefundSummary[]>([]);
+  const [refundLoadError, setRefundLoadError] = useState<Notice | null>(null);
   const [refundFilter, setRefundFilter] = useState<"pending" | "all">("pending");
   const [refundNotice, setRefundNotice] = useState<Notice | null>(null);
   const [isApproverStarting, setIsApproverStarting] = useState(false);
   const [isRefundsLoading, setIsRefundsLoading] = useState(false);
   const [activeRefundActionId, setActiveRefundActionId] = useState<string | null>(null);
+  const refundOutcome = useRef<HTMLParagraphElement>(null);
   const [workspaceSession, setWorkspaceSession] = useState<DemoLoginResponse | null>(productionIdentity && productionIdentity.actor.role !== "customer" ? productionIdentity! : null);
   const [isWorkspaceStarting, setIsWorkspaceStarting] = useState(false);
   const [workspaceLoginNotice, setWorkspaceLoginNotice] = useState<Notice | null>(null);
@@ -161,8 +187,19 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
   }, [onSignedOut, productionIdentity]);
 
   useEffect(()=>{if(productionIdentity?.actor.role==='support_agent')void loadSupportInbox("");if(productionIdentity?.actor.role==='refund_approver')void loadRefunds("");},[]);
+  useEffect(() => {
+    if (conversation?.conversation_id) customerMessage.current?.focus();
+    else if (session) customerOrder.current?.focus();
+  }, [conversation?.conversation_id, session]);
+  useEffect(() => {
+    if (customerTranscript.current) customerTranscript.current.scrollTop = customerTranscript.current.scrollHeight;
+  }, [conversation?.messages.length]);
+  useEffect(() => {
+    if (conversation?.state === "HANDOFF_QUEUED") customerStatus.current?.focus();
+  }, [conversation?.state]);
+
   async function startDemoSession() {
-    if(productionIdentity) return;
+    if (productionIdentity || isStarting) return;
     setNotice(null);
     setConversation(null);
     setLatestResolution(null);
@@ -218,7 +255,7 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
 
   async function beginConversation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!session) return;
+    if (!session || isCreating || isLookingUpOrder || isLoggingOut) return;
 
     setNotice(null);
     setIsCreating(true);
@@ -233,7 +270,7 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
   }
 
   async function lookupOrder() {
-    if (!session || isLookingUpOrder || !orderId.trim()) return;
+    if (!session || isLookingUpOrder || isCreating || isLoggingOut || !orderId.trim()) return;
 
     setNotice(null);
     setOrderSummary(null);
@@ -249,7 +286,7 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
 
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!session || !conversation || isSending) return;
+    if (!session || !conversation || isSending || isHandingOff || isLoggingOut) return;
 
     const content = draft.trim();
     if (!content) {
@@ -288,7 +325,7 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
   }
 
   async function requestHumanSupport() {
-    if (!session || !conversation || isHandingOff) return;
+    if (!session || !conversation || isHandingOff || isSending || isLoggingOut) return;
     setNotice(null);
     setIsHandingOff(true);
     try {
@@ -304,16 +341,17 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
 
   async function loadSupportInbox(sessionId: string) {
     setIsInboxLoading(true);
+    setInboxLoadError(null);
     try {
       const response = await getSupportInbox(sessionId);
       setSupportInbox(response.conversations);
       setSelectedSupportConversationId((current) =>
         current && response.conversations.some((item) => item.conversation_id === current)
           ? current
-          : response.conversations[0]?.conversation_id ?? null,
+          : response.conversations.find((item) => matchesInboxState(item.state, inboxFilter))?.conversation_id ?? null,
       );
     } catch (error) {
-      setStaffNotice(noticeFromError(error));
+      setInboxLoadError(noticeFromError(error));
     } finally {
       setIsInboxLoading(false);
     }
@@ -382,6 +420,13 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
     setActiveSurface(surface);
     const nextQuery = `?surface=${surface}`;
     window.history.replaceState({}, "", `${window.location.pathname}${nextQuery}`);
+  }
+
+  function openHandoffs() {
+    setInboxSearch("");
+    setInboxFilter("Handoff");
+    setSelectedSupportConversationId(supportInbox.find((item) => item.state === "HANDOFF_QUEUED")?.conversation_id ?? null);
+    navigateSurface("support");
   }
 
   async function refreshStaffInbox() {
@@ -513,8 +558,9 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
     try {
       const response = await getRefunds(sessionId);
       setRefunds(response.refunds);
+      setRefundLoadError(null);
     } catch (error) {
-      setRefundNotice(noticeFromError(error));
+      setRefundLoadError(noticeFromError(error));
     } finally {
       setIsRefundsLoading(false);
     }
@@ -544,6 +590,7 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
       () => {
         setApproverSession(null);
         setRefunds([]);
+        setRefundLoadError(null);
         setSelectedRefundId(null);
         setActiveRefundActionId(null);
       },
@@ -558,7 +605,7 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
   }
 
   async function decideRefund(refundId: string, decision: "approve" | "reject") {
-    if (!approverSession || activeRefundActionId) return;
+    if (!approverSession || activeRefundActionId || refundLoadError || isRefundsLoading || isLoggingOut) return;
 
     setRefundNotice(null);
     setActiveRefundActionId(refundId);
@@ -571,6 +618,7 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
       ));
       setRefundFilter("all");
       setSelectedRefundId(updated.refund_id);
+      requestAnimationFrame(() => refundOutcome.current?.focus());
     } catch (error) {
       setRefundNotice(noticeFromError(error));
     } finally {
@@ -586,60 +634,94 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
     : refunds;
 
   const selectedRefund = visibleRefunds.find(r=>r.refund_id===selectedRefundId)??visibleRefunds[0];
-  const filteredInbox = supportInbox.filter(c=>(inboxFilter==='All'||({Handoff:'HANDOFF_QUEUED',Human:'HUMAN_ACTIVE',AI:'AI_ACTIVE'} as Record<string,string>)[inboxFilter]===c.state)&&`${c.customer_id} ${c.conversation_id} ${c.order_id} ${c.messages.at(-1)?.content??''}`.toLowerCase().includes(inboxSearch.toLowerCase()));
+  const searchTerm = inboxSearch.trim().toLowerCase();
+  const filteredInbox = supportInbox.filter((item) => matchesInboxState(item.state, inboxFilter) &&
+    `${item.customer_id ?? ""} ${item.conversation_id} ${item.order_id ?? ""} ${item.messages.at(-1)?.content ?? ""}`.toLowerCase().includes(searchTerm));
+  const selectedOutsideResults = selectedSupportConversation && !filteredInbox.includes(selectedSupportConversation);
   async function lookupCaseOrder(){if(!staffSession||!selectedSupportConversation?.order_id)return;setCaseOrderLoading(true);setCaseOrder(null);setStaffNotice(null);try{setCaseOrder({caseId:selectedSupportConversation.conversation_id,order:await getCaseOrder(staffSession.session_id,selectedSupportConversation.conversation_id)});}catch(error){setStaffNotice(noticeFromError(error));}finally{setCaseOrderLoading(false);}}
-  const customerView = <section className="customer-preview" aria-labelledby="widget-title"><span className="sr-only" id="widget-title">Customer support</span><div className="storefront customer-surface">
-<section className="store-hero"><header><strong className="storebrand">ShopEase.</strong><span className="helper">Storefront preview</span></header><h2>Thoughtful essentials, everyday.</h2><p>Simple things. Better experiences. Everything you need, delivered with care.</p><div className="object-shape" aria-hidden="true"/></section>
+  const ChatHeading = widgetOnly ? "h1" : "h2";
+  const orderUnavailable = notice?.code === "order_not_found";
+  const orderBusy = isCreating || isLookingUpOrder || isLoggingOut;
+  const chatBusy = isSending || isHandingOff || isLoggingOut;
+  const widgetNotice = notice && <div className={`notice ${notice.kind} widget-error`} id="widget-error" role="alert">
+    <strong>{orderUnavailable ? "Check the order ID" : noticeTitle(notice)}</strong>
+    <span>{notice.message}</span>
+  </div>;
+  const customerView = <section className="customer-preview customer-experience" aria-labelledby="widget-title">
+          <span className="sr-only" id="widget-title">Customer support</span>
           <section className="chat-card widget-frame" aria-labelledby="chat-title">
             <div className="chat-header widget-head">
               <img
                 className="chat-avatar"
-                src="/branding/app-icon-192.png"
+                src={`${import.meta.env.BASE_URL}branding/favicon.svg`}
+                width={40}
+                height={40}
                 alt=""
                 aria-hidden="true"
               />
               <div>
-                <h2 id="chat-title">ShopEase support</h2>
-                <p>{productionIdentity ? "Powered by ResolveAI" : "Powered by ResolveAI · synthetic demo"}</p>
+                <ChatHeading id="chat-title">ShopEase support</ChatHeading>
+                <p>Powered by ResolveAI</p>
               </div>
             </div>
 
-            {session && <div className="widget-session"><span>{session.actor.display_name}</span><button className="btn sm" type="button" onClick={()=>void endCustomerSession()} disabled={isLoggingOut}>End session</button></div>}
+            {session && <div className="widget-session"><span>{session.actor.display_name}</span><button className="btn sm" type="button" onClick={()=>void endCustomerSession()} disabled={orderBusy || chatBusy}>End session</button></div>}
             {!session ? (
-              <div className="widget-body"><div className="wbubble">Hi! I’m the ShopEase assistant. I can explain store policies, help with an order, or connect you to the support team.</div><div className="widget-quick">{['Return policy','Track order','Talk to a person'].map(label=><button key={label} onClick={()=>{setOrderId(label==='Track order'?'order_1001':'');setDraft(label==='Return policy'?'What is your return policy?':label==='Track order'?'What is the status of my order?':'I would like to speak to a person.');void startDemoSession()}} disabled={isStarting}>{label}</button>)}</div><div className="widget-login"><p className="helper"><b>Demo only.</b> Synthetic local identity required to open a conversation.</p><button className="primary-button" onClick={startDemoSession} disabled={isStarting}>{isStarting?'Starting demo session…':'Start Demo Customer session'}</button></div></div>
+              <div className="widget-start">
+                <h3>What can we help with?</h3>
+                <p className="widget-muted">Choose a starting point. You’ll review your message before sending it.</p>
+                <div className="widget-topics" role="group" aria-label="Conversation topics">
+                  {customerTopics.map((topic) => <button className="btn" key={topic.title} type="button" disabled={isStarting || isLoggingOut} onClick={() => {
+                    setOrderId(topic.order);
+                    setDraft(topic.text);
+                    void startDemoSession();
+                  }}><Icon name={topic.icon} />{topic.title}</button>)}
+                </div>
+                {widgetNotice}
+                <div className="widget-start-footer">
+                  <p className="widget-muted"><strong>Demo only.</strong> Use fictional order information.</p>
+                  <button className="primary-button" type="button" onClick={startDemoSession} disabled={isStarting || isLoggingOut}>{isStarting ? "Starting demo session…" : "Start Demo Customer session"}</button>
+                </div>
+              </div>
             ) : !conversation ? (
               <form className="conversation-start" onSubmit={beginConversation}>
                 <div>
-                  <p className="section-label">Conversation setup</p>
-                  <h3>What should we look at?</h3>
-                  <p className="muted">An order ID is optional. Leave it blank for a public-policy conversation.</p>
+                  <h3>Start a conversation</h3>
+                  <p className="widget-muted" id="order-hint">Add an order ID for order help, or leave it blank to ask about store policies.</p>
                 </div>
                 <label htmlFor="order-id">Order ID <span>(optional)</span></label>
                 <input
+                  ref={customerOrder}
                   id="order-id"
                   value={orderId}
                   onChange={(event) => {
                     setOrderId(event.target.value);
                     setOrderSummary(null);
+                    setNotice(null);
                   }}
-                  placeholder="order_1001"
+                  placeholder={productionIdentity ? undefined : "order_1001"}
                   autoComplete="off"
+                  disabled={orderBusy}
+                  aria-invalid={orderUnavailable || undefined}
+                  aria-describedby={orderUnavailable ? "order-hint widget-error" : "order-hint"}
                 />
+                {widgetNotice}
+                {draft && <p className="widget-draft-preview"><strong>Starting message</strong><span>{draft}</span></p>}
                 <div className="conversation-actions">
                   <button
                     className="secondary-button"
                     type="button"
                     onClick={() => void lookupOrder()}
-                    disabled={isLookingUpOrder || !orderId.trim()}
+                    disabled={orderBusy || !orderId.trim()}
                   >
                     {isLookingUpOrder ? "Checking order" : "Check order status"}
                   </button>
-                  <button className="primary-button" type="submit" disabled={isCreating}>
+                  <button className="primary-button" type="submit" disabled={orderBusy}>
                   {isCreating ? "Opening conversation…" : "Open widget conversation"}
                   </button>
                 </div>
                 {orderSummary && (
-                  <section className="order-summary" aria-labelledby="order-lookup-title">
+                  <section className="order-summary" aria-labelledby="order-lookup-title" aria-live="polite">
                     <div className="order-summary-heading">
                       <div>
                         <span className="section-label">Authorized order lookup</span>
@@ -659,20 +741,20 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
               <>
                 <div className="conversation-meta">
                   <span>Conversation {conversation.conversation_id}</span>
-                  <span className="state-badge">{conversationStateLabel(conversation.state, Boolean(productionIdentity))}</span>
+                  <span className="state-badge">{conversationStateLabel(conversation.state, true)}</span>
                 </div>
-                <div className="transcript" aria-live="polite">
+                <div ref={customerTranscript} className="transcript" role="log" aria-label="Conversation messages" tabIndex={0}>
                   {conversation.messages.length === 0 ? (
                     <div className="empty-transcript">
-                      <span className="empty-mark" aria-hidden="true">✦</span>
+                      <Icon name="chat" size={22} />
                       <p>No messages yet.</p>
-                      <span>Ask about your order to begin.</span>
+                      <span>Send an order or policy question to begin.</span>
                     </div>
                   ) : (
                     conversation.messages.map((message) => (
                       <article className={`message ${message.author_type === "customer" ? "customer-message" : "other-message"}`} key={message.message_id}>
                         <div className="message-author">
-                          <span>{message.author_type === "customer" ? "You" : messageAuthorLabel(message.author_type, Boolean(productionIdentity))}</span>
+                          <span>{messageAuthorLabel(message.author_type, true)}</span>
                           <time dateTime={message.created_at}>{formatTimestamp(message.created_at)}</time>
                         </div>
                         <p>{message.content}</p>
@@ -685,7 +767,6 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
                   <div className="resolution-panel" role="status">
                     <div className="resolution-heading">
                       <div>
-                        <span className="section-label">Investigation result</span>
                         <strong>{latestResolution.handoff_reason ? "Human review recommended" : "Grounded answer"}</strong>
                       </div>
                       <span className="state-badge">
@@ -695,15 +776,17 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
                       </span>
                     </div>
                     {latestResolution.evidence.length > 0 ? (
-                      <div className="citation-list">
-                        <span className="resolution-label">Policy citations</span>
+                      <details className="policy-disclosure" key={latestResolution.message.message_id}>
+                        <summary>View {latestResolution.evidence.length} policy {latestResolution.evidence.length === 1 ? "source" : "sources"}</summary>
+                        <div className="citation-list">
                         {latestResolution.evidence.map((evidence) => (
                           <div className="citation" key={`${evidence.document_id}-${evidence.document_version}-${evidence.section}`}>
                             <strong>{evidence.document_id} · {evidence.document_version}</strong>
                             <span>{evidence.section} · {evidence.release_id}</span>
                           </div>
                         ))}
-                      </div>
+                        </div>
+                      </details>
                     ) : (
                       <p className="resolution-copy">
                         {latestResolution.handoff_reason
@@ -714,8 +797,7 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
                   </div>
                 )}
 
-                <div className="m1-state" role="status">
-                  <span className="state-icon" aria-hidden="true">⌁</span>
+                <div ref={customerStatus} className="m1-state" role="status" tabIndex={-1}>
                   <div>
                     <strong>{conversation.state === "HANDOFF_QUEUED"
                       ? "Human support requested"
@@ -730,54 +812,69 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
                         ? "A support agent is handling this conversation."
                         : conversation.state === "RESOLVED"
                           ? productionIdentity ? "This conversation is closed." : "This conversation is closed in the local demo."
-                          : "Ask an order or policy question. You can request a human review at any time."}</p>
+                        : null}</p>
                   </div>
                   {conversation.state === "AI_ACTIVE" && (
-                    <button className="secondary-button compact-button" type="button" onClick={requestHumanSupport} disabled={isHandingOff}>
+                    <button className="secondary-button compact-button" type="button" onClick={requestHumanSupport} disabled={chatBusy}>
                       {isHandingOff ? "Requesting…" : "Request human support"}
                     </button>
                   )}
                 </div>
 
-                <form className="message-composer" onSubmit={sendMessage}>
-                  <label className="sr-only" htmlFor="message">Your message</label>
+                {widgetNotice}
+                {conversation.state === "AI_ACTIVE" && <form className="message-composer" onSubmit={sendMessage}>
+                  <label htmlFor="message">Your message</label>
                   <textarea
+                    ref={customerMessage}
                     id="message"
                     value={draft}
                     onChange={(event) => setDraft(event.target.value)}
                     placeholder="Type your question…"
                     rows={2}
-                    disabled={isSending || conversation.state !== "AI_ACTIVE"}
+                    disabled={chatBusy}
+                    aria-describedby={notice ? "widget-error" : undefined}
                   />
-                  <button className="send-button" type="submit" disabled={isSending || conversation.state !== "AI_ACTIVE" || !draft.trim()} aria-label="Send message">
-                    {isSending ? "…" : "↗"}
+                  <button className="send-button" type="submit" disabled={chatBusy || !draft.trim()}>
+                    {isSending ? "Sending…" : "Send message"}
                   </button>
-                </form>
+                </form>}
               </>
             )}
-            {notice && <div className={`notice ${notice.kind}`} role="alert"><strong>{noticeTitle(notice)}</strong><span>{notice.message}</span></div>}
           </section>
-        </div></section>;
+        </section>;
   if(widgetOnly)return <main className="standalone-widget">{customerView}</main>;
   return <DesignShell allowed={allowed} production={!!productionIdentity} surface={activeSurface} navigate={navigateSurface} actor={activeSurface==='support'?staffSession?.actor.display_name:activeSurface==='refunds'?approverSession?.actor.display_name:activeSurface==='widget-preview'?session?.actor.display_name:workspaceSession?.actor.display_name} handoffs={staffSession?supportInbox.filter(c=>c.state==='HANDOFF_QUEUED').length:undefined} pending={approverSession?refunds.filter(r=>r.state==='PENDING_REVIEW').length:undefined}>
-    {activeSurface==='widget-preview'&&<><PageHeading title="Customer widget preview" subtitle="An embeddable support experience for the merchant storefront." actions={<a className="btn" href="?surface=widget" target="_blank" rel="noopener">Open standalone widget</a>}/><div className="flag soft"><Icon name="info"/> {productionIdentity ? "Customer support preview. No live Shopify or payment request is made." : "Local synthetic support. No live Shopify or payment request is made."}</div>{customerView}</>}
-    {activeSurface==='support'&&<section className="staff-panel" aria-labelledby="staff-title">
+    {activeSurface === "widget-preview" && <section className="widget-preview-page" aria-labelledby="widget-preview-title">
+      <header className="operations-heading">
+        <h1 className="heading" id="widget-preview-title">Customer widget preview</h1>
+        <a className="btn" href="?surface=widget" target="_blank" rel="noopener">Open standalone widget</a>
+      </header>
+      <div className="widget-preview-layout">
+        {customerView}
+        <aside className="widget-preview-guide" aria-labelledby="widget-guide-title">
+          <h2 id="widget-guide-title">Try a customer journey</h2>
+          <p>This preview uses fictional customer and order data.</p>
+          <dl>
+            <div><dt>Check a delivery</dt><dd>Look up <code>order_1001</code> to see an example shipment.</dd></div>
+            <div><dt>Read the policy sources</dt><dd>Ask whether delivery dates are guaranteed, then open the sources below the answer.</dd></div>
+            <div><dt>Request human support</dt><dd>Open a conversation and request support. A staff agent can pick it up from the inbox.</dd></div>
+          </dl>
+        </aside>
+      </div>
+    </section>}
+    {activeSurface==='support'&&<section className="staff-panel conversation-workspace" aria-labelledby="staff-title">
           <header className="staff-header">
             <div>
-              <p className="eyebrow accent">RESOLVEAI / MERCHANT OPERATIONS</p>
               <h1 id="staff-title" className="heading">Conversations</h1>
-              <p>A complete workspace for evidence review, AI handoff and human customer care.</p>
+              <p>Review customer messages and pick up handoffs.</p>
             </div>
-            <span className="staff-demo-pill">{productionIdentity ? "Merchant workspace" : "Local demo only"}</span>
           </header>
 
           {!staffSession ? (
             <div className="staff-login-card">
-              <div className="staff-login-icon" aria-hidden="true">S</div>
               <div>
-                <p className="section-label">Support identity</p>
-                <h3>Open the demo staff inbox</h3>
-                <p className="muted">The local API resolves this session as support_001. No live support, AI, or payment system is connected.</p>
+                <h2>Open the support inbox</h2>
+                <p className="muted">Use a demo support account to work with fictional customer conversations.</p>
               </div>
               <button className="primary-button" type="button" onClick={startStaffSession} disabled={isStaffStarting}>
                 {isStaffStarting ? "Opening staff inbox..." : "Start Demo Support session"}
@@ -801,24 +898,38 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
                 </button>
               </div>
 
+              {inboxLoadError && <div className="notice error inbox-load-error" role="alert">
+                <strong>Inbox unavailable</strong>
+                <span>{inboxLoadError.message} {supportInbox.length > 0 && "Showing the last loaded conversations. "}Use Refresh inbox to try again.</span>
+              </div>}
+
               <div className="staff-workspace card inbox">
-                <aside className="inbox-list-panel col-left" aria-label="Support conversation queue">
+                <aside className="inbox-list-panel col-left" aria-label="Support conversation queue" aria-busy={isInboxLoading}>
                   <div className="inbox-list-heading">
                     <div>
-                      <h3>Team inbox</h3>
+                      <h2>Team inbox</h2>
                     </div>
-                    <span className="queue-count">{supportInbox.length}</span>
+                    {!inboxLoadError && !isInboxLoading && <span className="queue-count" aria-label={`${filteredInbox.length} matching conversations`}>{filteredInbox.length}</span>}
                   </div>
-                  <div className="inbox-controls"><div className="search"><Icon name="search"/><input className="input" aria-label="Search conversations" placeholder="Search conversations" value={inboxSearch} onChange={e=>setInboxSearch(e.target.value)}/></div><div className="filters">{['All','Handoff','Human','AI'].map(f=><button key={f} className={`filter ${inboxFilter===f?'on':''}`} onClick={()=>setInboxFilter(f)}>{f}</button>)}</div></div>
+                  <div className="inbox-controls">
+                    <div className="search"><Icon name="search"/><input ref={inboxSearchInput} className="input" type="search" aria-label="Search conversations" placeholder="Search the inbox" value={inboxSearch} onChange={e=>setInboxSearch(e.target.value)}/></div>
+                    <div className="filters" role="group" aria-label="Conversation status">
+                      {inboxFilters.map((filter) => <button key={filter} type="button" className={`filter ${inboxFilter === filter ? "on" : ""}`} aria-pressed={inboxFilter === filter} onClick={() => setInboxFilter(filter)}>{filter}</button>)}
+                    </div>
+                  </div>
                   {isInboxLoading && supportInbox.length === 0 ? (
-                    <div className="staff-empty-state">
-                      <strong>Loading inbox...</strong>
-                      <span>{productionIdentity ? "Checking the support queue." : "Checking the local support queue."}</span>
+                    <div className="staff-empty-state" role="status">
+                      <strong>Loading conversations…</strong>
                     </div>
                   ) : supportInbox.length === 0 ? (
-                    <div className="staff-empty-state">
+                    !inboxLoadError && <div className="staff-empty-state" role="status">
                       <strong>No queued conversations</strong>
                       <span>New handoffs will appear here.</span>
+                    </div>
+                  ) : filteredInbox.length === 0 ? (
+                    <div className="staff-empty-state">
+                      <strong role="status">No matching conversations</strong>
+                      <button className="btn" type="button" onClick={() => { setInboxSearch(""); setInboxFilter("All"); }}>Clear filters</button>
                     </div>
                   ) : (
                     <div className="inbox-items">
@@ -829,20 +940,24 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
                             className={`inbox-item ${item.conversation_id === selectedSupportConversationId ? "selected" : ""}`}
                             key={item.conversation_id}
                             type="button"
+                            aria-pressed={item.conversation_id === selectedSupportConversationId}
                             onClick={() => {
                               setSelectedSupportConversationId(item.conversation_id);
                               setCaseOrder(null);
                               setStaffDraft("");
                               setSupportRefundRequestKey(null);
                               setSupportRefundNotice(null);
+                              requestAnimationFrame(() => {
+                                if (backToInboxButton.current?.getClientRects().length) staffConversationHeading.current?.focus();
+                              });
                             }}
                           >
-                            <span className="initials">{(item.customer_id??"CU").slice(0,2).toUpperCase()}</span><span className="case-content"><span className="inbox-item-top">
+                            <span className="case-content"><span className="inbox-item-top">
                               <strong>{item.customer_id??"Unknown customer"}</strong>
                               <small>{item.conversation_id}</small>
                             </span>
-                            <span className="inbox-item-meta">{item.customer_id ?? "Unknown customer"} · {item.order_id ?? "No order"}</span>
-                            <span className="inbox-item-preview">{latestMessage?.content ?? "No messages yet."}</span><span className={`state-badge ${item.state}`}>{conversationStateLabel(item.state, Boolean(productionIdentity))}</span></span>
+                            <span className="inbox-item-meta">{item.order_id ?? "No order attached"}</span>
+                            <span className="inbox-item-preview">{latestMessage?.content ?? "No messages yet."}</span><span className={`state-badge ${item.state}`}>{conversationStateLabel(item.state, true)}</span></span>
                           </button>
                         );
                       })}
@@ -853,19 +968,20 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
                 <section className="staff-conversation col-mid message-panel" aria-labelledby="staff-conversation-title">
                   {!selectedSupportConversation ? (
                     <div className="staff-empty-state large">
-                      <div className="staff-login-icon" aria-hidden="true">-&gt;</div>
-                      <strong>Select a conversation</strong>
-                      <span>Choose a queued item to review its transcript.</span>
+                      <strong id="staff-conversation-title">Select a conversation</strong>
+                      <span>Open a case from the inbox to see its messages.</span>
                     </div>
                   ) : (
                     <>
                       <div className="staff-conversation-header">
                         <div>
-                          <h3 id="staff-conversation-title">{selectedSupportConversation.customer_id ?? "Customer"}</h3>
+                          <h3 ref={staffConversationHeading} tabIndex={-1} id="staff-conversation-title">{selectedSupportConversation.customer_id ?? "Customer"}</h3>
                           <span className="staff-conversation-meta">{selectedSupportConversation.customer_id ?? "Unknown customer"} · {selectedSupportConversation.order_id ?? "No order attached"}</span>
+                          {selectedOutsideResults && <p className="operations-note">Open conversation is outside the current filters.</p>}
+                          <button ref={backToInboxButton} className="btn back-to-inbox" type="button" onClick={() => inboxSearchInput.current?.focus()}>Back to inbox</button>
                         </div>
                         <div className="staff-actions">
-                          <span className={`state-badge ${selectedSupportConversation.state}`}>{conversationStateLabel(selectedSupportConversation.state, Boolean(productionIdentity))}</span>
+                          <span className={`state-badge ${selectedSupportConversation.state}`}>{conversationStateLabel(selectedSupportConversation.state, true)}</span>
                           {selectedSupportConversation.state === "HUMAN_ACTIVE" && (
                             <button className="secondary-button compact-button" type="button" onClick={resolveSelectedConversation} disabled={isResolving}>
                               {isResolving ? "Resolving..." : "Resolve"}
@@ -980,23 +1096,19 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
             </div>
           )}
         </section>}
-    {activeSurface==='refunds'&&<section className="staff-panel refund-panel" aria-labelledby="refund-title">
+    {activeSurface==='refunds'&&<section className="staff-panel refund-panel review-experience" aria-labelledby="refund-title">
           <header className="staff-header">
             <div>
-              <p className="eyebrow accent">RESOLVEAI / MERCHANT OPERATIONS</p>
               <h1 className="heading" id="refund-title">Refund approvals</h1>
-              <p>Evidence-first decisions with an explicit boundary between approval and external financial action.</p>
+              <p>Review refund requests from customer support.</p>
             </div>
-            <span className="staff-demo-pill">{productionIdentity ? "Merchant workspace" : "Local demo only"}</span>
           </header>
 
           {!approverSession ? (
             <div className="staff-login-card refund-login-card">
-              <div className="staff-login-icon" aria-hidden="true">R</div>
               <div>
-                <p className="section-label">Refund approver identity</p>
-                <h3>Open the demo review queue</h3>
-                <p className="muted">The local API resolves this fixed demo session as refund_approver_001. The client does not choose a role.</p>
+                <h2>Open the review queue</h2>
+                <p className="widget-muted">Use a separate demo approver account to review fictional refund requests.</p>
               </div>
               <button className="primary-button" type="button" onClick={startApproverSession} disabled={isApproverStarting}>
                 {isApproverStarting ? "Opening review queue…" : "Start Demo Approver session"}
@@ -1031,10 +1143,10 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
                       All decisions
                     </button>
                   </div>
-                  <button className="secondary-button" type="button" onClick={refreshRefunds} disabled={isRefundsLoading}>
+                  <button className="secondary-button" type="button" onClick={refreshRefunds} disabled={isRefundsLoading || activeRefundActionId !== null || isLoggingOut}>
                     {isRefundsLoading ? "Refreshing…" : "Refresh reviews"}
                   </button>
-                  <button className="secondary-button" type="button" onClick={() => void endApproverSession()} disabled={isLoggingOut}>
+                  <button className="secondary-button" type="button" onClick={() => void endApproverSession()} disabled={isLoggingOut || isRefundsLoading || activeRefundActionId !== null}>
                     {isLoggingOut ? "Ending..." : "End session"}
                   </button>
                 </div>
@@ -1045,55 +1157,64 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
                 <span>Approval requires an external action and does not move money.</span>
               </div>
 
+              {refundLoadError && <div className="notice error" role="alert">
+                <strong>Reviews unavailable</strong>
+                <span>{refundLoadError.message} Refresh reviews before making a decision.</span>
+              </div>}
               {isRefundsLoading && refunds.length === 0 ? (
-                <div className="staff-empty-state refund-empty-state">
+                <div className="staff-empty-state refund-empty-state" role="status">
                   <strong>Loading refund reviews…</strong>
                     <span>{productionIdentity ? "Checking the approval queue." : "Checking the local approval queue."}</span>
                 </div>
               ) : visibleRefunds.length === 0 ? (
-                <div className="staff-empty-state refund-empty-state">
+                !refundLoadError && <div className="staff-empty-state refund-empty-state" role="status">
                   <strong>{refundFilter === "pending" ? "No pending reviews" : "No refund decisions yet"}</strong>
                   <span>{refundFilter === "pending" ? (productionIdentity ? "New requests will appear here." : "New synthetic requests will appear here.") : (productionIdentity ? "No review records were returned." : "The local API has not returned any review records.")}</span>
                 </div>
               ) : (
-                <div className="refund-grid" aria-live="polite"><div className="card refund-queue"><div className="pad"><div className="section-title">Review queue</div><div className="section-sub">Separate decision and financial state</div></div>{visibleRefunds.map(item=><button type="button" key={item.refund_id} onClick={()=>setSelectedRefundId(item.refund_id)} className={`refund-item ${selectedRefund?.refund_id===item.refund_id?'selected':''}`}><strong>{item.refund_id}</strong><span className={`state-badge ${item.state}`}>{refundStateLabel(item.state, Boolean(productionIdentity))}</span><p>{item.order_id} · {item.reason}</p><b>{formatCents(item.amount_cents)}</b></button>)}</div><div className="refund-list">
+                <div className="refund-grid"><section className="card refund-queue" aria-labelledby="review-queue-title">
+                  <h2 id="review-queue-title">Review queue</h2>
+                  {visibleRefunds.map((item) => <button type="button" key={item.refund_id} onClick={() => setSelectedRefundId(item.refund_id)} aria-pressed={selectedRefund?.refund_id === item.refund_id} className={`refund-item ${selectedRefund?.refund_id === item.refund_id ? "selected" : ""}`}>
+                    <span className="review-queue-row"><strong>Order {item.order_id}</strong><b>{formatCents(item.amount_cents)}</b></span>
+                    <span className="review-reference">{item.refund_id}</span>
+                    <span className={`state-badge ${item.state}`}>{refundStateLabel(item.state, true)}</span>
+                    <span className="review-reason">{item.reason}</span>
+                  </button>)}
+                </section><div className="refund-list">
                   {selectedRefund && [selectedRefund].map((refund) => (
                     <article className="refund-card" key={refund.refund_id}>
                       <div className="refund-card-header">
                         <div>
-                          <p className="section-label">Refund request</p>
-                          <h3>{refund.refund_id}</h3>
-                          <p className="refund-card-meta">Order {refund.order_id} · Conversation {refund.conversation_id}</p>
+                          <h2>Order {refund.order_id}</h2>
+                          <p className="refund-card-meta"><span>{refund.refund_id}</span> · <span>{refund.conversation_id}</span></p>
                         </div>
-                        <span className={`state-badge ${refund.state}`}>{refundStateLabel(refund.state, Boolean(productionIdentity))}</span>
+                        <span className={`state-badge ${refund.state}`}>{refundStateLabel(refund.state, true)}</span>
                       </div>
-                      <div className="refund-amount"><div className="helper">Amount requested</div><div className="refund-total">{formatCents(refund.amount_cents)}</div><div className="helper">USD · {productionIdentity ? "review request" : "synthetic financial data"}</div></div><div className="refund-card-details refund-sections">
+                      <div className="refund-amount"><div className="widget-muted">Amount requested</div><div className="refund-total">{formatCents(refund.amount_cents)} <span>USD</span></div></div><dl className="refund-card-details refund-sections">
                         <div>
-                          <span className="refund-detail-label">Transaction context</span><strong>Order {refund.order_id}</strong><span>Captured payment and prior refunds not returned by this API.</span>
+                          <dt>Reason</dt>
+                          <dd>{refund.reason}</dd>
                         </div>
                         <div>
-                          <span className="refund-detail-label">Reason</span>
-                          <span>{refund.reason}</span>
-                        </div>
-                        <div>
-                          <span className="refund-detail-label">Requested by</span>
-                          <span>{refund.requested_by}</span>
+                          <dt>Requested by</dt>
+                          <dd>{refund.requested_by}</dd>
                         </div>
                         {refund.decided_by && (
                           <div>
-                            <span className="refund-detail-label">Decided by</span>
-                            <span>{refund.decided_by}</span>
+                            <dt>Decided by</dt>
+                            <dd>{refund.decided_by}</dd>
                           </div>
                         )}
-                      </div>
-                      <div className="panel-surface execution-panel"><strong>Execution & reconciliation</strong><div className="kv"><span className="key">Financial action</span><span className="val">Not performed by ResolveAI</span></div><div className="kv"><span className="key">Provider verification</span><span className="val">{productionIdentity ? "Not connected" : "Unavailable in local demo"}</span></div></div>{refund.decision_note && <p className="refund-decision-note">{refund.decision_note}</p>}
+                      </dl>
+                      <p className="widget-muted">Captured payments and prior refunds are unavailable in this view.</p>
+                      {refund.decision_note && <p className="refund-decision-note">{refund.decision_note}</p>}
                       {refund.state === "PENDING_REVIEW" ? (
                         <div className="refund-actions">
                           <button
                             className="secondary-button refund-reject-button"
                             type="button"
                             onClick={() => decideRefund(refund.refund_id, "reject")}
-                            disabled={activeRefundActionId !== null}
+                            disabled={activeRefundActionId !== null || Boolean(refundLoadError) || isRefundsLoading || isLoggingOut}
                           >
                             {activeRefundActionId === refund.refund_id ? "Saving…" : "Reject"}
                           </button>
@@ -1101,13 +1222,13 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
                             className="primary-button compact-button"
                             type="button"
                             onClick={() => decideRefund(refund.refund_id, "approve")}
-                            disabled={activeRefundActionId !== null}
+                            disabled={activeRefundActionId !== null || Boolean(refundLoadError) || isRefundsLoading || isLoggingOut}
                           >
                             {activeRefundActionId === refund.refund_id ? "Saving…" : "Approve for external action"}
                           </button>
                         </div>
                       ) : (
-                        <p className="refund-closed-state">This review is closed; no payment operation was performed.</p>
+                        <p ref={refundOutcome} className="refund-closed-state" role="status" tabIndex={-1}>This review is closed; no payment operation was performed.</p>
                       )}
                     </article>
                   ))}
@@ -1123,7 +1244,7 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
             </div>
           )}
         </section>}
-    {(['overview','knowledge','team','settings'] as string[]).includes(activeSurface)&&<><WorkspaceSurface activeSurface={activeSurface as WorkspaceSurfaceName} session={workspaceSession} isStarting={isWorkspaceStarting} onStartSession={startWorkspaceSession} onLogout={()=>void endWorkspaceSession()} isLoggingOut={isLoggingOut} navigate={navigateSurface} production={Boolean(productionIdentity)}/>{workspaceLoginNotice&&<div className={`notice ${workspaceLoginNotice.kind}`} role="alert"><strong>{noticeTitle(workspaceLoginNotice)}</strong><span>{workspaceLoginNotice.message}</span></div>}</>}
+    {(['overview','knowledge','team','settings'] as string[]).includes(activeSurface)&&<><WorkspaceSurface activeSurface={activeSurface as WorkspaceSurfaceName} session={workspaceSession} isStarting={isWorkspaceStarting} onStartSession={startWorkspaceSession} onLogout={()=>void endWorkspaceSession()} isLoggingOut={isLoggingOut} navigate={navigateSurface} openHandoffs={openHandoffs} allowed={allowed} production={Boolean(productionIdentity)}/>{workspaceLoginNotice&&<div className={`notice ${workspaceLoginNotice.kind}`} role="alert"><strong>{noticeTitle(workspaceLoginNotice)}</strong><span>{workspaceLoginNotice.message}</span></div>}</>}
     {!['overview','knowledge','team','settings','widget-preview','support','refunds'].includes(activeSurface)&&<>{workspaceSession&&<div className="workspace-session-toolbar"><span>Signed in as {workspaceSession.actor.display_name}</span><button className="secondary-button compact-button" onClick={()=>void endWorkspaceSession()} disabled={isLoggingOut}>End session</button></div>}<ExtraSurface supportSession={staffSession} supportInbox={supportInbox} startSupport={startStaffSession} supportStarting={isStaffStarting} endSupport={()=>void endStaffSession()} selectCase={(id)=>{if(!staffSession)return;void loadSupportInbox(staffSession.session_id).then(()=>{setSelectedSupportConversationId(id);navigateSurface("support");});}} key={`${activeSurface}-${workspaceSession?.actor.actor_id??'anonymous'}`} surface={activeSurface} navigate={navigateSurface} session={workspaceSession} startSession={startWorkspaceSession} starting={isWorkspaceStarting} notice={workspaceLoginNotice?.message} production={Boolean(productionIdentity)} /></>}
   </DesignShell>;
 }
