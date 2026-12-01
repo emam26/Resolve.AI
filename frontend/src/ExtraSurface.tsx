@@ -386,15 +386,15 @@ export default function ExtraSurface({
 
   if (surface === 'integrations') {
     return <>
-      <PageHeading title="Store integration" subtitle="Verify Shopify connection permissions and understand which data ResolveAI can actually retrieve." actions={button('Setup guide', 'onboarding')} />
-      <Unavailable><b>Read-only pilot.</b> Live Shopify authorization and capability checks are not connected in this frontend.</Unavailable>
+      <PageHeading title="Store integration" subtitle="Connection status for the local synthetic pilot. No external store is linked." actions={button('Setup guide', 'onboarding')} />
+      <Unavailable><b>Not available in V1.</b> Shopify authorization, scope checks, and live store data access are not implemented.</Unavailable>
       <div className="grid g64">
-        <Panel title="Shopify connection" subtitle="No live connection asserted">
-          <Facts rows={[["Integration mode", "Read-only pilot"], ["Store verified", "Not verified"], ["Connection health", "Not checked"], ["Protected customer data", "Requires appropriate provider permissions"], ["Order history", "Provider restrictions may apply"]]} />
+        <Panel title="Shopify connection" subtitle="Not connected or verified">
+          <Facts rows={[["Integration mode", "Unavailable in V1"], ["Store verified", "Not verified"], ["Connection health", "Not checked"], ["Protected customer data", "Not available through a live connector"], ["Order history", "Synthetic local records only"]]} />
         </Panel>
-        <Panel title="Data capability matrix" subtitle="A connection is not equivalent to data access">
+        <Panel title="Potential data capabilities" subtitle="Not implemented or available for a live store in V1">
           {['Orders read', 'Fulfillment read', 'Payment status read', 'Existing refund status read'].map((item) => <div className="cap-row" key={item}>
-            <div><b>{item}</b><br /><span>Requires approved scopes</span></div>
+            <div><b>{item}</b><br /><span>No live provider access</span></div>
             <span className="badge gray">NOT VERIFIED</span>
           </div>)}
         </Panel>

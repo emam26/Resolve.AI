@@ -183,6 +183,16 @@ test("remaining workspace surfaces stay within the viewport from desktop to narr
   }
 });
 
+test("store integration page states that live Shopify access is unavailable in V1", async ({ page }) => {
+  await page.goto("/?surface=integrations");
+
+  await expect(page.getByRole("heading", { name: "Store integration", exact: true })).toBeVisible();
+  await expect(page.getByText(/No external store is linked\./)).toBeVisible();
+  await expect(page.getByText(/Not available in V1\./)).toBeVisible();
+  await expect(page.getByText("No live provider access", { exact: true })).toHaveCount(4);
+  await expect(page.getByRole("button", { name: /Connect Shopify/i })).toHaveCount(0);
+});
+
 test("catalog inspection distinguishes no matches from a failed API request", async ({ page }) => {
   let catalogRequests = 0;
   await page.route("**/api/v1/**", async (route) => {
