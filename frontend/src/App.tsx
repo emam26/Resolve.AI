@@ -148,6 +148,7 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
   const [isHandingOff, setIsHandingOff] = useState(false);
   const [staffSession, setStaffSession] = useState<DemoLoginResponse | null>(productionIdentity?.actor.role === "support_agent" ? productionIdentity! : null);
   const [supportInbox, setSupportInbox] = useState<SupportConversationSummary[]>([]);
+  const supportInboxRequest = useRef(0);
   const [supportInboxLoaded, setSupportInboxLoaded] = useState(false);
   const [selectedSupportConversationId, setSelectedSupportConversationId] = useState<string | null>(null);
   const [staffDraft, setStaffDraft] = useState("");
@@ -342,10 +343,12 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
   }
 
   async function loadSupportInbox(sessionId: string) {
+    const requestId = ++supportInboxRequest.current;
     setIsInboxLoading(true);
     setInboxLoadError(null);
     try {
       const response = await getSupportInbox(sessionId);
+      if (requestId !== supportInboxRequest.current) return;
       setSupportInbox(response.conversations);
       setSupportInboxLoaded(true);
       setSelectedSupportConversationId((current) =>
@@ -354,9 +357,10 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
           : response.conversations.find((item) => matchesInboxState(item.state, inboxFilter))?.conversation_id ?? null,
       );
     } catch (error) {
+      if (requestId !== supportInboxRequest.current) return;
       setInboxLoadError(noticeFromError(error));
     } finally {
-      setIsInboxLoading(false);
+      if (requestId === supportInboxRequest.current) setIsInboxLoading(false);
     }
   }
 
@@ -378,14 +382,21 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
   }
 
   async function endStaffSession() {
-    if (!staffSession) return;
+    if (!staffSession || isLoggingOut) return;
+    // A response authorized under this session must not repopulate the queue
+    // after logout clears the local staff identity.
+    supportInboxRequest.current += 1;
     setStaffNotice(null);
     await endSession(
       staffSession.session_id,
       () => {
+        // Invalidate again at the local-session boundary in case another
+        // inbox entry point ran while the server logout request was pending.
+        supportInboxRequest.current += 1;
         setStaffSession(null);
         setSupportInbox([]);
         setSupportInboxLoaded(false);
+        setIsInboxLoading(false);
         setInboxLoadError(null);
         setCaseOrder(null);
         setSelectedSupportConversationId(null);
@@ -436,7 +447,7 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
   }
 
   async function refreshStaffInbox() {
-    if (!staffSession || isInboxLoading) return;
+    if (!staffSession || isInboxLoading || isLoggingOut) return;
     setStaffNotice(null);
     await loadSupportInbox(staffSession.session_id);
   }
@@ -896,7 +907,7 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
                     <span>{productionIdentity ? roleLabel(staffSession.actor.role, true) : `${staffSession.actor.actor_id} · ${staffSession.actor.role}`}</span>
                   </div>
                 </div>
-                <button className="secondary-button" type="button" onClick={refreshStaffInbox} disabled={isInboxLoading}>
+                <button className="secondary-button" type="button" onClick={refreshStaffInbox} disabled={isInboxLoading || isLoggingOut}>
                   {isInboxLoading ? "Refreshing..." : "Refresh inbox"}
                 </button>
                 <button className="secondary-button" type="button" onClick={() => void endStaffSession()} disabled={isLoggingOut}>

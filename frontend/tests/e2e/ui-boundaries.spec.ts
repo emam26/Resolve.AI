@@ -340,6 +340,100 @@ test("inbox distinguishes a failed fetch from an empty filter and recovers from 
   await expect(search).toBeFocused();
 });
 
+test("a delayed inbox response from a logged-out staff session cannot repopulate the next session", async ({ page }) => {
+  await installSyntheticApi(page);
+
+  const oldConversation = {
+    conversation_id: "conv_previous_staff_session",
+    channel: "widget",
+    state: "HANDOFF_QUEUED",
+    order_id: "order_1001",
+    customer_id: "customer_previous",
+    assigned_staff_id: null,
+    messages: [message("msg-previous-session", "customer", "Old synthetic case")],
+  };
+  let inboxRequests = 0;
+  let releaseDelayedRefresh!: () => void;
+  let markDelayedRefreshStarted!: () => void;
+  let markDelayedRefreshCompleted!: () => void;
+  const delayedRefresh = new Promise<void>((resolve) => { releaseDelayedRefresh = resolve; });
+  const delayedRefreshStarted = new Promise<void>((resolve) => { markDelayedRefreshStarted = resolve; });
+  const delayedRefreshCompleted = new Promise<void>((resolve) => { markDelayedRefreshCompleted = resolve; });
+  await page.route("**/api/v1/support/inbox", async (route) => {
+    inboxRequests += 1;
+    if (inboxRequests === 2) {
+      markDelayedRefreshStarted();
+      await delayedRefresh;
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ conversations: [oldConversation] }) });
+      markDelayedRefreshCompleted();
+      return;
+    }
+    const conversations = inboxRequests === 3 ? [] : [oldConversation];
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ conversations }) });
+  });
+
+  await page.goto("/?surface=support");
+  await page.getByRole("button", { name: "Start Demo Support session" }).click();
+  const queue = page.getByRole("complementary", { name: "Support conversation queue" });
+  await expect(queue.getByRole("button", { name: /conv_previous_staff_session/ })).toBeVisible();
+
+  await page.getByRole("button", { name: "Refresh inbox" }).click();
+  await delayedRefreshStarted;
+  await page.getByRole("button", { name: "End session" }).click();
+  await page.getByRole("button", { name: "Start Demo Support session" }).click();
+  await expect(queue.getByText("No queued conversations", { exact: true })).toBeVisible();
+
+  releaseDelayedRefresh();
+  await delayedRefreshCompleted;
+  await page.waitForTimeout(100);
+  await expect(queue.getByText("No queued conversations", { exact: true })).toBeVisible();
+  await expect(queue.getByRole("button", { name: /conv_previous_staff_session/ })).toHaveCount(0);
+});
+
+test("staff inbox refresh is blocked while logout is pending", async ({ page }) => {
+  await installSyntheticApi(page);
+  let inboxRequests = 0;
+  let releaseLogout!: () => void;
+  let markLogoutStarted!: () => void;
+  const delayedLogout = new Promise<void>((resolve) => { releaseLogout = resolve; });
+  const logoutStarted = new Promise<void>((resolve) => { markLogoutStarted = resolve; });
+
+  await page.route("**/api/v1/support/inbox", async (route) => {
+    inboxRequests += 1;
+    const conversations = inboxRequests === 1 ? [{
+      conversation_id: "conv_previous_staff_session",
+      channel: "widget",
+      state: "HANDOFF_QUEUED",
+      order_id: "order_1001",
+      customer_id: "customer_previous",
+      assigned_staff_id: null,
+      messages: [message("msg-previous-session", "customer", "Old synthetic case")],
+    }] : [];
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ conversations }) });
+  });
+  await page.route("**/api/v1/auth/logout", async (route) => {
+    markLogoutStarted();
+    await delayedLogout;
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+  });
+
+  await page.goto("/?surface=support");
+  await page.getByRole("button", { name: "Start Demo Support session" }).click();
+  await expect(page.getByRole("button", { name: /conv_previous_staff_session/ })).toBeVisible();
+
+  await page.getByRole("button", { name: "End session" }).click();
+  await logoutStarted;
+  const refreshButton = page.getByRole("button", { name: "Refresh inbox" });
+  await expect(refreshButton).toBeDisabled();
+  await refreshButton.evaluate((button: HTMLButtonElement) => button.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+  await page.waitForTimeout(100);
+  expect(inboxRequests).toBe(1);
+
+  releaseLogout();
+  await page.getByRole("button", { name: "Start Demo Support session" }).click();
+  await expect(page.getByRole("complementary", { name: "Support conversation queue" }).getByText("No queued conversations", { exact: true })).toBeVisible();
+});
+
 test("keeps loading controls labelled and reports a customer API network failure", async ({ page }) => {
   await page.route("**/api/v1/auth/demo-login", async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 100));
