@@ -91,7 +91,7 @@ def test_policy_question_uses_injected_retriever_through_workflow() -> None:
     assert result.trace == ["classify", "answer_policy"]
 
 
-def test_policy_retriever_failure_falls_back_through_workflow() -> None:
+def test_policy_retriever_failure_hands_off_through_workflow() -> None:
     result = run_investigation(
         "shipment delayed",
         model=MockInvestigationModel(
@@ -102,11 +102,10 @@ def test_policy_retriever_failure_falls_back_through_workflow() -> None:
         policy_retriever=FakePolicyRetriever(fail=True),
     )
 
-    assert result.outcome == "ANSWER"
-    assert result.answer == (
-        "If a shipment is delayed, contact support for an updated estimate."
-    )
-    assert result.evidence[0].document_version == "v2"
+    assert result.outcome == "HANDOFF"
+    assert result.answer is None
+    assert result.handoff_reason == "insufficient_published_policy"
+    assert result.retrieval_mode == "semantic_unavailable"
 
 
 def test_order_status_uses_only_typed_verified_facts() -> None:

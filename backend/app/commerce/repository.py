@@ -6,13 +6,14 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 
-from sqlalchemy import Engine, and_, create_engine, select, text
+from sqlalchemy import Engine, and_, create_engine, inspect, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.app.contracts import OrderSummary
 
 from .models import (
     commerce_demo_identities,
+    commerce_metadata,
     commerce_order_statuses,
     commerce_orders,
     commerce_payment_methods,
@@ -123,12 +124,27 @@ class CommerceRepository:
         return None if row is None else _commerce_order_from_row(row)
 
     def database_ready(self) -> bool:
-        """Return whether the imported-commerce database accepts a query."""
+        """Return whether the imported-commerce schema is present and usable."""
 
         try:
             with self._engine.connect() as connection:
-                connection.execute(text("SELECT 1"))
-            return True
+                inspector = inspect(connection)
+                table_names = set(inspector.get_table_names())
+                required_table_names = set(commerce_metadata.tables)
+                if not required_table_names.issubset(table_names):
+                    return False
+
+                for table_name in required_table_names:
+                    actual_columns = {
+                        column["name"] for column in inspector.get_columns(table_name)
+                    }
+                    required_columns = {
+                        column.name
+                        for column in commerce_metadata.tables[table_name].columns
+                    }
+                    if not required_columns.issubset(actual_columns):
+                        return False
+                return True
         except SQLAlchemyError:
             return False
 

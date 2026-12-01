@@ -241,17 +241,28 @@ def test_injected_policy_retriever_supplies_grounded_answer_and_receives_context
     assert retriever.calls == [("late parcel estimate", "customer", 1)]
 
 
-def test_injected_policy_retriever_failure_falls_back_to_lexical_baseline() -> None:
+def test_injected_policy_retriever_failure_does_not_use_stale_corpus() -> None:
+    stale_policy = PolicyRecord(
+        document_id="delivery-policy",
+        document_version="v1",
+        section="Delayed shipments",
+        release_id="release_old",
+        status="published",
+        visibility="public",
+        text="Customers must wait five business days before contacting support.",
+        answer_text="Wait five business days before contacting support.",
+    )
     response = answer_from_published_policy(
         "shipment delayed",
+        corpus=(stale_policy,),
         policy_retriever=FailingPolicyRetriever(),
     )
 
-    assert response.answer == (
-        "If a shipment is delayed, contact support for an updated estimate."
-    )
-    assert response.evidence[0].document_version == "v2"
-    assert response.grounded is True
+    assert response.answer is None
+    assert response.evidence == []
+    assert response.grounded is False
+    assert response.needs_handoff is True
+    assert response.retrieval_mode == "semantic_unavailable"
 
 
 def test_low_score_candidate_needs_explicit_applicability_proof() -> None:

@@ -159,19 +159,18 @@ def answer_from_published_policy(
                         sufficient = True
             retrieval_mode = "semantic"
         except Exception as error:
-            # A failed semantic backend must degrade to the deterministic
-            # lexical baseline, never to an unsupported confident answer.
+            # A configured retriever is authoritative for the active managed
+            # policy set. Falling back to the bundled corpus here could expose
+            # stale policy content, so an outage must fail closed.
             log_event(
-                "policy_retrieval_fallback",
-                retrieval_mode="lexical_fallback",
+                "policy_retrieval_unavailable",
+                retrieval_mode="semantic_unavailable",
                 error_category="semantic_backend_unavailable",
                 error_type=type(error).__name__,
             )
-            evidence = retrieve_published_policy(
-                query, audience=audience, top_k=top_k, corpus=corpus
-            )
-            sufficient = is_sufficient_policy_match(query, evidence)
-            retrieval_mode = "lexical_fallback"
+            evidence = []
+            sufficient = False
+            retrieval_mode = "semantic_unavailable"
 
     if not sufficient:
         response = GroundedAnswer(

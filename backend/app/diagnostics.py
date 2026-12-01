@@ -26,14 +26,20 @@ _EVENT_FIELDS: Final = {
     "investigation_failed": frozenset(
         {"error_category", "error_type", "elapsed_ms"}
     ),
-    "policy_retrieval_fallback": frozenset(
+    "policy_retrieval_unavailable": frozenset(
         {"retrieval_mode", "error_category", "error_type"}
     ),
     "policy_generation_fallback": frozenset({"error_category", "error_type"}),
     "customer_memory_unavailable": frozenset({"error_category", "error_type"}),
 }
 _RETRIEVAL_MODES: Final = frozenset(
-    {"not_applicable", "lexical", "semantic", "lexical_fallback"}
+    {
+        "not_applicable",
+        "lexical",
+        "semantic",
+        "lexical_fallback",
+        "semantic_unavailable",
+    }
 )
 _GENERATION_MODES: Final = frozenset({"deterministic", "model"})
 _HANDOFF_REASONS: Final = frozenset(

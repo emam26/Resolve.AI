@@ -62,7 +62,12 @@ export interface SupportInboxResponse {
   conversations: SupportConversationSummary[];
 }
 
-export type RetrievalMode = "not_applicable" | "lexical" | "semantic" | "lexical_fallback";
+export type RetrievalMode =
+  | "not_applicable"
+  | "lexical"
+  | "semantic"
+  | "lexical_fallback"
+  | "semantic_unavailable";
 export type GenerationMode = "deterministic" | "model";
 
 export interface PolicyEvidence {

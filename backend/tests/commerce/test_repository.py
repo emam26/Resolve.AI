@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
+import os
 
 from fastapi.testclient import TestClient
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.pool import StaticPool
 
@@ -204,6 +206,46 @@ def _repository_with_imported_order() -> CommerceRepository:
             }],
         )
     return CommerceRepository("sqlite+pysqlite:///:memory:", engine=engine)
+
+
+def test_database_ready_requires_the_complete_imported_commerce_schema() -> None:
+    engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
+    repository = CommerceRepository("sqlite+pysqlite:///:memory:", engine=engine)
+
+    # A successful connection alone is not enough: an empty database has no
+    # imported-commerce tables and cannot serve the repository's contract.
+    assert repository.database_ready() is False
+
+    # An initialized schema is ready even before records are imported; data
+    # population is a separate operational check.
+    create_commerce_schema(engine)
+    assert repository.database_ready() is True
+
+    engine.dispose()
+
+
+def test_database_ready_rejects_a_missing_required_column() -> None:
+    engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
+    repository = CommerceRepository("sqlite+pysqlite:///:memory:", engine=engine)
+    create_commerce_schema(engine)
+
+    with engine.begin() as connection:
+        connection.exec_driver_sql("ALTER TABLE commerce_orders DROP COLUMN total")
+
+    assert repository.database_ready() is False
+    engine.dispose()
+
+
+def test_database_ready_accepts_migrated_postgresql_commerce_schema() -> None:
+    database_url = os.getenv("RESOLVEAI_TEST_POSTGRES_URL")
+    if not database_url:
+        pytest.skip("set RESOLVEAI_TEST_POSTGRES_URL for PostgreSQL schema readiness")
+
+    repository = CommerceRepository(database_url)
+    try:
+        assert repository.database_ready() is True
+    finally:
+        repository.close()
 
 
 def _login(client: TestClient, actor_id: str) -> str:

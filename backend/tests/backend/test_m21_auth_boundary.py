@@ -12,6 +12,7 @@ from sqlalchemy.pool import StaticPool
 
 from backend.app.api import create_app
 from backend.app.config import ResolveAISettings
+from backend.app.contracts import ActorSummary
 from backend.app.db.conversations import (
     ConversationRepository,
     REQUIRED_POSTGRES_TABLES,
@@ -108,6 +109,73 @@ def test_configured_hosted_origin_allows_credentialed_preflight() -> None:
     assert response.headers["access-control-allow-credentials"] == "true"
 
 
+def test_allowed_origin_can_read_structured_csrf_rejection() -> None:
+    settings = _settings()
+    settings.cors_origins = "https://resolveai.pages.dev"
+    client = TestClient(create_app(settings=settings))
+    origin = {"Origin": "https://resolveai.pages.dev"}
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"username": "alice", "password": "correct horse battery staple"},
+        headers=origin,
+    )
+    assert login.status_code == 200
+
+    blocked = client.post("/api/v1/auth/logout", headers=origin)
+
+    assert blocked.status_code == 403
+    assert blocked.json()["error"]["code"] == "csrf_required"
+    assert blocked.headers["access-control-allow-origin"] == origin["Origin"]
+    assert blocked.headers["access-control-allow-credentials"] == "true"
+
+
+def test_allowed_origin_can_read_structured_admission_rejection() -> None:
+    settings = _settings(login_limit=1)
+    settings.cors_origins = "https://resolveai.pages.dev"
+    client = TestClient(create_app(settings=settings))
+    origin = {"Origin": "https://resolveai.pages.dev"}
+
+    assert client.post(
+        "/api/v1/auth/login",
+        json={"username": "alice", "password": "incorrect"},
+        headers=origin,
+    ).status_code == 401
+    limited = client.post(
+        "/api/v1/auth/login",
+        json={"username": "alice", "password": "incorrect"},
+        headers=origin,
+    )
+
+    assert limited.status_code == 429
+    assert limited.json()["error"]["code"] == "rate_limited"
+    assert limited.headers["access-control-allow-origin"] == origin["Origin"]
+
+
+def test_untrusted_origin_cannot_read_api_responses() -> None:
+    settings = _settings()
+    settings.cors_origins = "https://resolveai.pages.dev"
+    client = TestClient(create_app(settings=settings))
+
+    preflight = client.options(
+        "/api/v1/auth/login",
+        headers={
+            "Origin": "https://untrusted.example",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+
+    assert preflight.status_code == 400
+    assert "access-control-allow-origin" not in preflight.headers
+
+    direct_response = client.get(
+        "/api/v1/me", headers={"Origin": "https://untrusted.example"}
+    )
+    assert direct_response.status_code == 401
+    assert "access-control-allow-origin" not in direct_response.headers
+
+
 def test_demo_login_is_not_a_production_auth_fallback() -> None:
     client = TestClient(create_app(settings=_settings()))
 
@@ -147,6 +215,7 @@ def test_production_hides_swagger_redoc_and_openapi_routes(monkeypatch) -> None:
         environment="production",
         database_url="postgresql+psycopg://user:password@localhost/resolveai",
     )
+    settings.policy_retrieval = "semantic"
     local_engine = create_engine(
         "sqlite+pysqlite:///:memory:",
         connect_args={"check_same_thread": False},
@@ -171,6 +240,69 @@ def test_production_rejects_missing_commerce_database_configuration() -> None:
 
     with pytest.raises(ValueError, match="COMMERCE_DATABASE_URL|synthetic order fixtures"):
         create_app(settings=settings)
+
+
+def test_production_rejects_bundled_lexical_policy_retrieval() -> None:
+    settings = _settings(
+        environment="production",
+        database_url="postgresql+psycopg://user:password@localhost/resolveai",
+    )
+
+    with pytest.raises(ValueError, match="managed PostgreSQL policy retrieval"):
+        create_app(settings=settings, commerce_repository=Mock())
+
+
+def test_production_order_lookup_does_not_fall_back_to_demo_fixtures(monkeypatch) -> None:
+    settings = _settings(
+        environment="production",
+        database_url="postgresql+psycopg://user:password@localhost/resolveai",
+    )
+    settings.policy_retrieval = "semantic"
+    local_engine = create_engine(
+        "sqlite+pysqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    monkeypatch.setattr(
+        "backend.app.services.in_memory.create_database_engine",
+        lambda database_url: local_engine,
+    )
+
+    class _ProductionAuth:
+        def __init__(self, *args, **kwargs):
+            del args, kwargs
+
+        def actor_for_session(self, token):
+            if token != "synthetic-test-session":
+                return None
+            return ActorSummary(
+                actor_id="customer_001",
+                display_name="Alice",
+                role="customer",
+                customer_id="customer_001",
+                permissions=["orders:read:self"],
+            )
+
+    class _MissingCommerceRepository:
+        def order_for_customer(self, public_order_id, customer_id):
+            del public_order_id, customer_id
+            return None
+
+        def database_ready(self):
+            return True
+
+    monkeypatch.setattr("backend.app.api.app.AuthSessionStore", _ProductionAuth)
+    client = TestClient(
+        create_app(settings=settings, commerce_repository=_MissingCommerceRepository())
+    )
+
+    response = client.get(
+        "/api/v1/orders/order_1001",
+        headers={"Authorization": "Bearer synthetic-test-session"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "order_not_found"
 
 
 def test_login_rate_limit_returns_retry_guidance_and_ignores_spoofed_forwarding() -> None:

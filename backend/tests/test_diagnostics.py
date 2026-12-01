@@ -78,7 +78,7 @@ def test_customer_request_has_correlation_id_and_safe_investigation_event(caplog
     assert "shipment delayed" not in " ".join(record.getMessage() for record in caplog.records)
 
 
-def test_semantic_failure_logs_fallback_category_without_customer_content(caplog) -> None:
+def test_semantic_failure_logs_unavailable_category_without_customer_content(caplog) -> None:
     caplog.set_level(logging.INFO, logger="resolveai")
     client = TestClient(create_app(policy_retriever=FailingRetriever()))
     conversation_id, headers = _new_conversation(client, _login(client))
@@ -92,13 +92,13 @@ def test_semantic_failure_logs_fallback_category_without_customer_content(caplog
     assert response.status_code == 201
     correlation_id = response.headers["X-Request-ID"]
     events = _events_for(caplog.records, correlation_id)
-    fallback = next(
-        event for event in events if event["event"] == "policy_retrieval_fallback"
+    unavailable = next(
+        event for event in events if event["event"] == "policy_retrieval_unavailable"
     )
-    assert fallback["retrieval_mode"] == "lexical_fallback"
-    assert fallback["error_category"] == "semantic_backend_unavailable"
+    assert unavailable["retrieval_mode"] == "semantic_unavailable"
+    assert unavailable["error_category"] == "semantic_backend_unavailable"
     completed = next(
         event for event in events if event["event"] == "investigation_completed"
     )
-    assert completed["retrieval_mode"] == "lexical_fallback"
+    assert completed["retrieval_mode"] == "semantic_unavailable"
     assert "shipment delayed" not in " ".join(record.getMessage() for record in caplog.records)

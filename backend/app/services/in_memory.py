@@ -272,6 +272,7 @@ class InMemoryResolveService:
         policy_index_updater: PolicyIndexUpdater | None = None,
         session_ttl_seconds: int = 3_600,
         expected_alembic_head: str | None = None,
+        allow_demo_fixtures: bool = True,
     ) -> None:
         if session_ttl_seconds <= 0:
             raise ValueError("session_ttl_seconds must be positive")
@@ -281,6 +282,7 @@ class InMemoryResolveService:
         self._response_provider = response_provider
         self._investigation_model = investigation_model or _DemoInvestigationModel()
         self._commerce_repository = commerce_repository
+        self._allow_demo_fixtures = allow_demo_fixtures
         configured_database_url = database_url or "sqlite+pysqlite:///:memory:"
         database_engine = create_database_engine(configured_database_url)
         self._repository = ConversationRepository(
@@ -624,6 +626,8 @@ class InMemoryResolveService:
                     created_at=imported.created_at,
                     refund_state=imported.refund_state,
                 )
+        if not self._allow_demo_fixtures:
+            return None
         record = self._orders.get(order_id)
         if record is None or record.owner_customer_id != customer_id:
             return None

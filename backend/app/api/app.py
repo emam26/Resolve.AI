@@ -407,22 +407,6 @@ def create_app(
         redoc_url=None if production_environment else "/redoc",
         openapi_url=None if production_environment else "/openapi.json",
     )
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=allowed_origins,
-        allow_credentials=True,
-        allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
-        allow_headers=[
-            "Accept",
-            "Authorization",
-            "Content-Type",
-            "Idempotency-Key",
-            "X-Request-ID",
-            "X-CSRF-Token",
-        ],
-        expose_headers=["X-Request-ID"],
-    )
-
     @app.middleware("http")
     async def correlation_middleware(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
@@ -475,6 +459,14 @@ def create_app(
             "production requires RESOLVEAI_COMMERCE_DATABASE_URL; "
             "synthetic order fixtures are local-only"
         )
+    if production_environment and (
+        settings.policy_retrieval.casefold() != "semantic"
+        or not isinstance(configured_policy_retriever, PgVectorPolicyRetriever)
+    ):
+        raise ValueError(
+            "production requires managed PostgreSQL policy retrieval; "
+            "the bundled lexical corpus is local-only"
+        )
     configured_response_provider = (
         response_provider
         if response_provider is not None
@@ -489,6 +481,7 @@ def create_app(
         policy_index_updater=configured_policy_index_updater,
         session_ttl_seconds=settings.demo_session_ttl_seconds,
         expected_alembic_head=settings.supported_alembic_head,
+        allow_demo_fixtures=not production_environment,
     )
     production_auth: AuthSessionStore | None = None
     if settings.production_auth_enabled:
@@ -1550,4 +1543,21 @@ def create_app(
         return conversation
 
     app.include_router(router)
+    # Keep CORS outside application middleware so allowed browser origins can
+    # read structured CSRF/admission errors produced by those middleware.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=allowed_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
+        allow_headers=[
+            "Accept",
+            "Authorization",
+            "Content-Type",
+            "Idempotency-Key",
+            "X-Request-ID",
+            "X-CSRF-Token",
+        ],
+        expose_headers=["X-Request-ID"],
+    )
     return app

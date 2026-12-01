@@ -27,6 +27,7 @@ RetrievalMode = Literal[
     "lexical",
     "semantic",
     "lexical_fallback",
+    "semantic_unavailable",
 ]
 GenerationMode = Literal["deterministic", "model"]
 

@@ -81,7 +81,7 @@ def test_customer_api_uses_injected_semantic_retriever_in_langgraph_path() -> No
     ]
 
 
-def test_semantic_backend_failure_falls_back_to_lexical_answer() -> None:
+def test_semantic_backend_failure_hands_off_without_static_policy_answer() -> None:
     client = TestClient(create_app(policy_retriever=FailingRetriever()))
     conversation_id, headers = _new_public_conversation(client, _login(client))
 
@@ -93,11 +93,10 @@ def test_semantic_backend_failure_falls_back_to_lexical_answer() -> None:
 
     assert response.status_code == 201
     body = response.json()
-    assert body["assistant_reply"]["content"] == (
-        "If a shipment is delayed, contact support for an updated estimate."
-    )
-    assert body["evidence"][0]["document_version"] == "v2"
-    assert body["retrieval_mode"] == "lexical_fallback"
+    assert body["assistant_reply"] is None
+    assert body["evidence"] == []
+    assert body["handoff_reason"] == "insufficient_published_policy"
+    assert body["retrieval_mode"] == "semantic_unavailable"
 
 
 def test_irrelevant_customer_question_hands_off_without_evidence() -> None:
