@@ -148,6 +148,7 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
   const [isHandingOff, setIsHandingOff] = useState(false);
   const [staffSession, setStaffSession] = useState<DemoLoginResponse | null>(productionIdentity?.actor.role === "support_agent" ? productionIdentity! : null);
   const [supportInbox, setSupportInbox] = useState<SupportConversationSummary[]>([]);
+  const [supportInboxLoaded, setSupportInboxLoaded] = useState(false);
   const [selectedSupportConversationId, setSelectedSupportConversationId] = useState<string | null>(null);
   const [staffDraft, setStaffDraft] = useState("");
   const [staffNotice, setStaffNotice] = useState<Notice | null>(null);
@@ -346,6 +347,7 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
     try {
       const response = await getSupportInbox(sessionId);
       setSupportInbox(response.conversations);
+      setSupportInboxLoaded(true);
       setSelectedSupportConversationId((current) =>
         current && response.conversations.some((item) => item.conversation_id === current)
           ? current
@@ -361,6 +363,7 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
   async function startStaffSession() {
     if(productionIdentity) return;
     setStaffNotice(null);
+    setSupportInboxLoaded(false);
     setIsStaffStarting(true);
     try {
       const nextSession = await loginDemoSupport();
@@ -382,6 +385,8 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
       () => {
         setStaffSession(null);
         setSupportInbox([]);
+        setSupportInboxLoaded(false);
+        setInboxLoadError(null);
         setCaseOrder(null);
         setSelectedSupportConversationId(null);
         setStaffDraft("");
@@ -1246,6 +1251,6 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
           )}
         </section>}
     {(['overview','knowledge','team','settings'] as string[]).includes(activeSurface)&&<><WorkspaceSurface activeSurface={activeSurface as WorkspaceSurfaceName} session={workspaceSession} isStarting={isWorkspaceStarting} onStartSession={startWorkspaceSession} onLogout={()=>void endWorkspaceSession()} isLoggingOut={isLoggingOut} navigate={navigateSurface} openHandoffs={openHandoffs} allowed={allowed} production={Boolean(productionIdentity)}/>{workspaceLoginNotice&&<div className={`notice ${workspaceLoginNotice.kind}`} role="alert"><strong>{noticeTitle(workspaceLoginNotice)}</strong><span>{workspaceLoginNotice.message}</span></div>}</>}
-    {!['overview','knowledge','team','settings','widget-preview','support','refunds'].includes(activeSurface)&&<>{workspaceSession&&<div className="workspace-session-toolbar"><span>Signed in as {workspaceSession.actor.display_name}</span><button className="secondary-button compact-button" onClick={()=>void endWorkspaceSession()} disabled={isLoggingOut}>End session</button></div>}<ExtraSurface supportSession={staffSession} supportInbox={supportInbox} startSupport={startStaffSession} supportStarting={isStaffStarting} endSupport={()=>void endStaffSession()} selectCase={(id)=>{if(!staffSession)return;void loadSupportInbox(staffSession.session_id).then(()=>{setSelectedSupportConversationId(id);navigateSurface("support");});}} key={`${activeSurface}-${workspaceSession?.actor.actor_id??'anonymous'}`} surface={activeSurface} navigate={navigateSurface} session={workspaceSession} startSession={startWorkspaceSession} starting={isWorkspaceStarting} notice={workspaceLoginNotice?.message} production={Boolean(productionIdentity)} /></>}
+    {!['overview','knowledge','team','settings','widget-preview','support','refunds'].includes(activeSurface)&&<>{workspaceSession&&<div className="workspace-session-toolbar"><span>Signed in as {workspaceSession.actor.display_name}</span><button className="secondary-button compact-button" onClick={()=>void endWorkspaceSession()} disabled={isLoggingOut}>End session</button></div>}<ExtraSurface supportSession={staffSession} supportInbox={supportInbox} supportQueueLoading={isInboxLoading} supportQueueLoaded={supportInboxLoaded} supportQueueError={inboxLoadError?.message ?? ""} startSupport={startStaffSession} supportStarting={isStaffStarting} endSupport={()=>void endStaffSession()} selectCase={(id)=>{if(!staffSession)return;void loadSupportInbox(staffSession.session_id).then(()=>{setSelectedSupportConversationId(id);navigateSurface("support");});}} key={`${activeSurface}-${workspaceSession?.actor.actor_id??'anonymous'}`} surface={activeSurface} navigate={navigateSurface} session={workspaceSession} startSession={startWorkspaceSession} starting={isWorkspaceStarting} notice={workspaceLoginNotice?.message} production={Boolean(productionIdentity)} /></>}
   </DesignShell>;
 }

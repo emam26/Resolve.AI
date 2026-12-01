@@ -61,6 +61,9 @@ export default function ExtraSurface({
   notice,
   supportSession,
   supportInbox,
+  supportQueueLoading,
+  supportQueueLoaded,
+  supportQueueError,
   startSupport,
   supportStarting,
   endSupport,
@@ -69,6 +72,9 @@ export default function ExtraSurface({
   surface: Surface;
   supportSession: DemoLoginResponse | null;
   supportInbox: SupportConversationSummary[];
+  supportQueueLoading: boolean;
+  supportQueueLoaded: boolean;
+  supportQueueError: string;
   startSupport: () => void;
   supportStarting: boolean;
   endSupport: () => void;
@@ -94,7 +100,7 @@ export default function ExtraSurface({
   const [query, setQuery] = useState('');
   const loading = loadingAction !== null;
   const visibleCases = supportSession ? (cases ?? supportInbox) : [];
-  const hasQueueSnapshot = cases !== null || supportInbox.length > 0;
+  const hasQueueSnapshot = cases !== null || supportQueueLoaded;
 
   const button = (text: string, route: Surface, primary = false) => (
     <button className={`btn ${primary ? 'primary' : ''}`} type="button" onClick={() => navigate(route)}>{text}</button>
@@ -183,7 +189,7 @@ export default function ExtraSurface({
     </button>
   ) : (
     <div className="actions">
-      <button className="btn" type="button" onClick={() => void refreshCases()} disabled={loading}>
+      <button className="btn" type="button" onClick={() => void refreshCases()} disabled={loading || supportQueueLoading}>
         {loadingAction === 'cases' ? 'Refreshing…' : 'Refresh queue'}
       </button>
       <button className="btn" type="button" onClick={() => { setCases(null); setResult(null); setOrder(''); setOrderLookupFailed(false); endSupport(); }}>End support session</button>
@@ -192,23 +198,27 @@ export default function ExtraSurface({
 
   if (surface === 'orders') {
     const linkedCases = visibleCases.filter((conversation) => conversation.order_id);
+    const queueLoading = supportQueueLoading || loadingAction === 'cases';
+    const queueError = error || (cases === null ? supportQueueError : '');
+    const ordersAlert = (queueError || notice) && <div className="flag warning" role="alert">{queueError || notice}</div>;
     return <>
       <PageHeading title="Orders" subtitle="Read-only order details for authorized support cases." actions={button('Open conversations', 'support')} />
       <Unavailable>This is a case-linked directory, not unrestricted merchant order search. Order amounts and full store history are not available in this API.</Unavailable>
-      {alert}
+      {ordersAlert}
       <div className="grid g64">
-        <Panel title="Linked orders" subtitle="Orders in the current support queue" busy={loadingAction === 'cases'}>
+        <Panel title="Linked orders" subtitle="Orders in the current support queue" busy={queueLoading}>
           {supportLogin}
           {supportSession && <form className="stack" onSubmit={(event) => void lookup(event)} style={{ marginTop: 18 }}>
             <label className="field">Select case
-              <select className="select" value={order} onChange={(event) => { setOrder(event.target.value); setResult(null); setOrderLookupFailed(false); }} disabled={loading} required>
+              <select className="select" value={order} onChange={(event) => { setOrder(event.target.value); setResult(null); setOrderLookupFailed(false); }} disabled={loading || queueLoading} required>
                 <option value="">Choose a linked order</option>
                 {linkedCases.map((conversation) => <option key={conversation.conversation_id} value={conversation.conversation_id}>{conversation.order_id} · {conversation.conversation_id}</option>)}
               </select>
             </label>
-            <button className="btn primary" type="submit" disabled={loading || !order}>{loadingAction === 'order' ? 'Checking…' : 'Find order'}</button>
-            {loadingAction === 'cases' && <p className="helper" role="status" aria-live="polite">Loading the authorized support queue…</p>}
-            {!loading && !error && linkedCases.length === 0 && <p className="helper" role="status" aria-live="polite">No linked orders are available in the loaded support queue. Refresh the queue or open a case.</p>}
+            <button className="btn primary" type="submit" disabled={loading || queueLoading || !order}>{loadingAction === 'order' ? 'Checking…' : 'Find order'}</button>
+            {queueError && (cases !== null || supportQueueLoaded) && <p className="helper" role="status" aria-live="polite">The latest queue refresh failed. Showing the last successfully loaded queue.</p>}
+            {queueLoading && linkedCases.length === 0 && <p className="helper" role="status" aria-live="polite">Loading the authorized support queue…</p>}
+            {!queueLoading && !queueError && linkedCases.length === 0 && (cases !== null || supportQueueLoaded) && <p className="helper" role="status" aria-live="polite">No linked orders are available in the loaded support queue. Refresh the queue or open a case.</p>}
           </form>}
         </Panel>
         <Panel title={result ? `${result.order_id} · order detail` : 'Order detail'} subtitle="Read-only server response" busy={loadingAction === 'order'}>
