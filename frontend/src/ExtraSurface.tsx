@@ -1,28 +1,422 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { getCaseOrder, getSupportInbox, getWorkspacePolicyAudit, getKnowledgePolicies, getKnowledgePolicy, type KnowledgePolicyAuditEvent, type KnowledgePolicySummary, type KnowledgePolicyDetail, type SupportConversationSummary, type OrderSummary, type DemoLoginResponse } from './api';
+import {
+  getCaseOrder,
+  getSupportInbox,
+  getWorkspacePolicyAudit,
+  getKnowledgePolicies,
+  getKnowledgePolicy,
+  type KnowledgePolicyAuditEvent,
+  type KnowledgePolicySummary,
+  type KnowledgePolicyDetail,
+  type SupportConversationSummary,
+  type OrderSummary,
+  type DemoLoginResponse,
+} from './api';
 import { Icon, PageHeading, type Surface } from './DesignShell';
-function Panel({title,subtitle,children}:{title:string;subtitle?:string;children:ReactNode}){return <section className="card pad"><div className="section-head"><div><div className="section-title">{title}</div>{subtitle&&<div className="section-sub">{subtitle}</div>}</div></div>{children}</section>}
-function Unavailable({children}:{children:ReactNode}){return <div className="flag soft"><Icon name="info"/><span>{children}</span></div>}
-function Facts({rows}:{rows:[string,ReactNode][]}){return <>{rows.map(([k,v])=><div className="kv" key={k}><span className="key">{k}</span><span className="val">{v}</span></div>)}</>}
-function Empty({title,description,icon='lock'}:{title:string;description:string;icon?:string}){return <div className="empty-state"><div className="symbol"><Icon name={icon} size={24}/></div><h3>{title}</h3><p>{description}</p></div>}
-function Metrics(_props:{items:[string,string,string][]}){return null;}
-export default function ExtraSurface({surface,navigate,session,startSession,starting,notice,supportSession,supportInbox,startSupport,supportStarting,endSupport,selectCase}:{surface:Surface;supportSession:DemoLoginResponse|null;supportInbox:SupportConversationSummary[];startSupport:()=>void;supportStarting:boolean;endSupport:()=>void;selectCase:(id:string)=>void;navigate:(s:Surface)=>void;session:DemoLoginResponse|null;startSession:()=>void;starting:boolean;notice?:string;production?:boolean}){
- const [order,setOrder]=useState('');const [result,setResult]=useState<OrderSummary|null>(null);const [error,setError]=useState('');const [loading,setLoading]=useState(false);const [step,setStep]=useState(0);const [cases,setCases]=useState<SupportConversationSummary[]|null>(null);const [audits,setAudits]=useState<KnowledgePolicyAuditEvent[]|null>(null);const [policies,setPolicies]=useState<KnowledgePolicySummary[]|null>(null);const [detail,setDetail]=useState<KnowledgePolicyDetail|null>(null);const [query,setQuery]=useState('');
- const button=(text:string,route:Surface,primary=false)=><button className={`btn ${primary?'primary':''}`} onClick={()=>navigate(route)}>{text}</button>;
- const visibleCases=supportSession?(cases??supportInbox):[];
- async function refreshCases(){if(!supportSession||loading)return;setLoading(true);setError('');try{setCases((await getSupportInbox(supportSession.session_id)).conversations)}catch(e){setCases(null);setError(e instanceof Error?e.message:'Inbox unavailable.')}finally{setLoading(false)}}
- async function lookup(e:FormEvent){e.preventDefault();if(!supportSession||loading||!order)return;setLoading(true);setError('');setResult(null);try{setResult(await getCaseOrder(supportSession.session_id,order))}catch(e){setError(e instanceof Error?e.message:'Case order lookup failed.')}finally{setLoading(false)}}
- async function searchCatalog(e:FormEvent){e.preventDefault();if(!session||loading||!query.trim())return;setLoading(true);setError('');setDetail(null);setPolicies(null);try{setPolicies((await getKnowledgePolicies(session.session_id,{query:query.trim(),status:'published'})).policies)}catch(e){setError(e instanceof Error?e.message:'Catalog unavailable.')}finally{setLoading(false)}}
- async function openDocument(x:KnowledgePolicySummary){if(!session||loading)return;setLoading(true);setError('');setDetail(null);try{setDetail(await getKnowledgePolicy(session.session_id,x.document_id,x.document_version))}catch(e){setError(e instanceof Error?e.message:'Policy unavailable.')}finally{setLoading(false)}}
- async function loadAudit(){if(!session||loading)return;setLoading(true);setError('');setAudits(null);try{setAudits((await getWorkspacePolicyAudit(session.session_id)).events)}catch(e){setError(e instanceof Error?e.message:'Audit unavailable.')}finally{setLoading(false)}}
- const alert=(error||notice)&&<div className="flag warning" role="alert">{error||notice}</div>;
- const supportLogin=!supportSession?<button className="btn primary" onClick={startSupport} disabled={supportStarting}>Start Demo Support session</button>:<div className="actions"><button className="btn" onClick={()=>void refreshCases()} disabled={loading}>{loading?'Refreshing…':'Refresh queue'}</button><button className="btn" onClick={()=>{setCases(null);setResult(null);setOrder('');endSupport();}}>End support session</button></div>;
- if(surface==='orders')return <><PageHeading title="Orders" subtitle="Read-only order details for authorized support cases." actions={button('Open conversations','support')}/><Unavailable>This is a case-linked directory, not unrestricted merchant order search. Order amounts and full store history are not available in this API.</Unavailable>{alert}<div className="grid g64"><Panel title="Linked orders" subtitle="Orders in the current support queue">{supportLogin}{supportSession&&<form className="stack" onSubmit={lookup} style={{marginTop:18}}><label className="field">Select case<select className="select" value={order} onChange={e=>{setOrder(e.target.value);setResult(null)}} disabled={loading} required><option value="">Choose a linked order</option>{visibleCases.filter(c=>c.order_id).map(c=><option key={c.conversation_id} value={c.conversation_id}>{c.order_id} · {c.conversation_id}</option>)}</select></label><button className="btn primary" disabled={loading||!order}>{loading?'Checking…':'Find order'}</button></form>}</Panel><Panel title={result?`${result.order_id} · order detail`:'Order detail'} subtitle="Read-only server response">{result?<Facts rows={Object.entries(result).map(([k,v])=>[k.replaceAll('_',' '),v??'Not provided'])}/>:<Empty title="No order selected" description="Select a linked case to request its authorized order record." icon="bag"/>}</Panel></div></>;
- if(surface==='tickets')return <><PageHeading title="Support tickets" subtitle="Follow up queued and human-active conversations." actions={button('Open conversations','support')}/><Unavailable>Case-based follow-up view. No separate ticket entity, priority or SLA service is implemented.</Unavailable>{alert}<div className="grid g3" style={{marginBottom:16}}>{[['Open cases',visibleCases.filter(c=>c.state==='HANDOFF_QUEUED'||c.state==='HUMAN_ACTIVE').length],['Waiting for human',visibleCases.filter(c=>c.state==='HANDOFF_QUEUED').length],['Human active',visibleCases.filter(c=>c.state==='HUMAN_ACTIVE').length]].map(([k,v])=><div className="card metric" key={k}><div className="metric-name">{k}</div><div className="metric-value">{supportSession&&cases!==null?v:'—'}</div><div className="metric-foot">Current support queue</div></div>)}</div><Panel title="Case follow-up queue" subtitle="Server-owned conversation records">{supportLogin}<div className="tablewrap" style={{marginTop:18}}><table className="table"><thead><tr>{['Case','Customer','Order','Ownership','Action'].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{visibleCases.map(c=><tr key={c.conversation_id}><td>{c.conversation_id}</td><td>{c.customer_id??'Not provided'}</td><td>{c.order_id??'—'}</td><td>{c.state.replaceAll('_',' ')}</td><td><button className="btn sm" onClick={()=>selectCase(c.conversation_id)}>Open case</button></td></tr>)}</tbody></table></div>{!visibleCases.length&&<p className="helper">Refresh the queue to inspect current cases.</p>}</Panel></>;
- if(surface==='playground')return <><PageHeading title="Retrieval playground" subtitle="Inspect published catalog records before testing customer answers." actions={button('Open knowledge base','knowledge')}/><Unavailable>Catalog inspection only: this uses the published-policy search endpoint, not semantic retrieval, a generated answer, or an evaluation run.</Unavailable>{alert}<div className="grid g64"><Panel title="Search published policies" subtitle="No model calls"><div className="policy-box">Search by a policy title or term. Select a result to inspect its source text and version.</div>{!session?<button className="btn primary" style={{marginTop:16}} onClick={startSession} disabled={starting}>Start Demo Workspace session</button>:<form className="composer" style={{padding:0,marginTop:18,border:0}} onSubmit={searchCatalog}><input className="input" aria-label="Policy search query" value={query} maxLength={200} onChange={e=>setQuery(e.target.value)} placeholder="Delivery policy" required/><button className="btn primary" disabled={loading}>Search</button></form>}<div className="stack" style={{marginTop:18}}>{policies?.map(x=><button className="doc-row" key={`${x.document_id}:${x.document_version}`} onClick={()=>void openDocument(x)} disabled={loading}><div className="tile-icon"><Icon name="file"/></div><div className="txt"><b>{x.title}</b><small>{x.document_version} · {x.status} · {x.visibility}</small></div></button>)}{policies?.length===0&&<p>No matching published records.</p>}</div></Panel><Panel title="Evidence inspection" subtitle="Catalog source, not a validated answer">{detail?<><Facts rows={[["Document",detail.document_id],["Version",detail.document_version],["Status",detail.status],["Visibility",detail.visibility]]}/>{detail.sections.map((x,i)=><div className="source" key={i}><b>{x.section}</b>{x.content}</div>)}</>:<Empty title="No source selected" description="Select a catalog record to inspect its sections." icon="flask"/>}</Panel></div></>;
- if(surface==='evaluations')return <><PageHeading title="AI evaluations" subtitle="Review the quality gates required before enabling unattended customer answers." actions={button('Retrieval playground','playground')}/><Unavailable>No evaluation-results endpoint is exposed to this frontend. Historical benchmark results are not represented as live measurements.</Unavailable><Metrics items={[["Knowledge checks","Results unavailable","book"],["Tool authorization","Results unavailable","shield"],["Workflow correctness","Results unavailable","check"]]}/><div className="grid g64"><Panel title="Planned test suite" subtitle="Release requirements; not measured results">{['Policy version mismatch','Unauthorized order request','Ambiguous refund eligibility','Human takeover concurrency','Approval vs execution','Missing provider transaction'].map(x=><div className="checkline" key={x}><div className="checkball wait"><Icon name="clock"/></div><div className="desc"><strong>{x}</strong><span>Evaluation evidence not connected</span></div><span className="badge gray">UNVERIFIED</span></div>)}</Panel><Panel title="Evaluation release gate"><p className="subtitle">Requires actual evaluation run IDs, model versions, failures and release decisions.</p><div className="notice-inline"><Icon name="shield"/> No unverified provider is marked qualified.</div><div style={{marginTop:18}}>{button('Inspect knowledge','knowledge')}</div></Panel></div></>;
- if(surface==='onboarding'){const steps=['Workspace & scope','Connect store','Publish policies','Activate widget'];return <><PageHeading title="Merchant onboarding" subtitle="A guided setup for a safe first launch." actions={button('Preview widget','widget-preview')}/><Unavailable>Local setup guide only. Shopify authorization and storefront activation cannot be completed using the uploaded API client.</Unavailable><div className="steps">{steps.map((x,i)=><button key={x} className={`step ${i===step?'active':''}`} onClick={()=>setStep(i)}><span className="num">{i+1}</span><b>{x}</b></button>)}</div><div className="grid g64"><Panel title={['Configure your merchant workspace','Connect Shopify, read only','Publish company policies','Install your support widget'][step]} subtitle={`STEP 0${step+1} / ${steps[step]}`}><div className="step-feature"><p className="subtitle">{['Inspect existing workspace profile and authorized roles.','Verify each granted capability before requesting private store records.','Review, validate, index and publish policy releases through the server.','Preview the local customer support widget. Real storefront installation is not connected.'][step]}</p>{button(['Workspace settings','Store integration','Open knowledge base','Preview storefront'][step],(['settings','integrations','knowledge','widget-preview'] as Surface[])[step],true)}</div><hr className="separator"/><div className="actions" style={{justifyContent:'space-between'}}><button className="btn" disabled={step===0} onClick={()=>setStep(s=>s-1)}>Back</button><button className="btn primary" disabled={step===3} onClick={()=>setStep(s=>s+1)}>Continue</button></div></Panel><Panel title="Launch checklist" subtitle="Unverified states are not marked complete">{steps.map(x=><div className="checkline" key={x}><div className="checkball wait"><Icon name="clock"/></div><div className="desc"><strong>{x}</strong><span>Review required</span></div></div>)}</Panel></div></>}
- if(surface==='integrations')return <><PageHeading title="Store integration" subtitle="Verify Shopify connection permissions and understand which data ResolveAI can actually retrieve." actions={button('Setup guide','onboarding')}/><Unavailable><b>Read-only pilot.</b> Live Shopify authorization and capability checks are not connected in this frontend.</Unavailable><div className="grid g64"><Panel title="Shopify connection" subtitle="No live connection asserted"><Facts rows={[["Integration mode","Read-only pilot"],["Store verified","Not verified"],["Connection health","Not checked"],["Protected customer data","Requires appropriate provider permissions"],["Order history","Provider restrictions may apply"]]}/></Panel><Panel title="Data capability matrix" subtitle="A connection is not equivalent to data access">{['Orders read','Fulfillment read','Payment status read','Existing refund status read'].map(x=><div className="cap-row" key={x}><div><b>{x}</b><br/><span>Requires approved scopes</span></div><span className="badge gray">NOT VERIFIED</span></div>)}</Panel></div></>;
- if(surface==='audit')return <><PageHeading title="Audit history" subtitle="Recorded policy lifecycle events." actions={button('Knowledge base','knowledge')}/><Unavailable>Policy audit only. The current backend does not expose a unified conversation, refund and integration audit stream.</Unavailable>{alert}<Panel title="Policy activity log" subtitle="Latest 100 persisted events · merchant admin only">{!session?<button className="btn primary" onClick={startSession} disabled={starting}>Start Demo Workspace session</button>:<button className="btn" onClick={()=>void loadAudit()} disabled={loading}>{loading?'Loading…':'Refresh audit history'}</button>}<div className="tablewrap" style={{marginTop:18}}><table className="table"><thead><tr>{['Time','Event','Actor','Document','Version'].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{audits?.map(x=><tr key={x.event_id}><td>{x.created_at}</td><td>{x.action}</td><td>{x.actor_id}</td><td>{x.document_id}</td><td>{x.document_version}</td></tr>)}</tbody></table></div>{audits?.length===0&&<p>No recorded policy events.</p>}</Panel></>;
- return null;
+
+type LoadingAction = 'cases' | 'order' | 'catalog' | 'document' | 'audit';
+
+function Panel({
+  title,
+  subtitle,
+  children,
+  busy = false,
+}: {
+  title: string;
+  subtitle?: string;
+  children: ReactNode;
+  busy?: boolean;
+}) {
+  return (
+    <section className="card pad" aria-busy={busy}>
+      <div className="section-head">
+        <div>
+          <h2 className="section-title" style={{ margin: 0 }}>{title}</h2>
+          {subtitle && <div className="section-sub">{subtitle}</div>}
+        </div>
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function Unavailable({ children }: { children: ReactNode }) {
+  return <div className="flag soft"><Icon name="info" /><span>{children}</span></div>;
+}
+
+function Facts({ rows }: { rows: [string, ReactNode][] }) {
+  return <>{rows.map(([key, value]) => <div className="kv" key={key}><span className="key">{key}</span><span className="val">{value}</span></div>)}</>;
+}
+
+function Empty({ title, description, icon = 'lock' }: { title: string; description: string; icon?: string }) {
+  return <div className="empty-state"><div className="symbol"><Icon name={icon} size={24} /></div><h3>{title}</h3><p>{description}</p></div>;
+}
+
+export default function ExtraSurface({
+  surface,
+  navigate,
+  session,
+  startSession,
+  starting,
+  notice,
+  supportSession,
+  supportInbox,
+  startSupport,
+  supportStarting,
+  endSupport,
+  selectCase,
+}: {
+  surface: Surface;
+  supportSession: DemoLoginResponse | null;
+  supportInbox: SupportConversationSummary[];
+  startSupport: () => void;
+  supportStarting: boolean;
+  endSupport: () => void;
+  selectCase: (id: string) => void;
+  navigate: (surface: Surface) => void;
+  session: DemoLoginResponse | null;
+  startSession: () => void;
+  starting: boolean;
+  notice?: string;
+  production?: boolean;
+}) {
+  const [order, setOrder] = useState('');
+  const [result, setResult] = useState<OrderSummary | null>(null);
+  const [orderLookupFailed, setOrderLookupFailed] = useState(false);
+  const [error, setError] = useState('');
+  const [loadingAction, setLoadingAction] = useState<LoadingAction | null>(null);
+  const [step, setStep] = useState(0);
+  const [cases, setCases] = useState<SupportConversationSummary[] | null>(null);
+  const [audits, setAudits] = useState<KnowledgePolicyAuditEvent[] | null>(null);
+  const [policies, setPolicies] = useState<KnowledgePolicySummary[] | null>(null);
+  const [detail, setDetail] = useState<KnowledgePolicyDetail | null>(null);
+  const [selectedPolicy, setSelectedPolicy] = useState<KnowledgePolicySummary | null>(null);
+  const [query, setQuery] = useState('');
+  const loading = loadingAction !== null;
+  const visibleCases = supportSession ? (cases ?? supportInbox) : [];
+  const hasQueueSnapshot = cases !== null || supportInbox.length > 0;
+
+  const button = (text: string, route: Surface, primary = false) => (
+    <button className={`btn ${primary ? 'primary' : ''}`} type="button" onClick={() => navigate(route)}>{text}</button>
+  );
+
+  async function refreshCases() {
+    if (!supportSession || loading) return;
+    setLoadingAction('cases');
+    setError('');
+    try {
+      setCases((await getSupportInbox(supportSession.session_id)).conversations);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Inbox unavailable.');
+    } finally {
+      setLoadingAction(null);
+    }
+  }
+
+  async function lookup(event: FormEvent) {
+    event.preventDefault();
+    if (!supportSession || loading || !order) return;
+    setLoadingAction('order');
+    setError('');
+    setResult(null);
+    setOrderLookupFailed(false);
+    try {
+      setResult(await getCaseOrder(supportSession.session_id, order));
+    } catch (cause) {
+      setOrderLookupFailed(true);
+      setError(cause instanceof Error ? cause.message : 'Case order lookup failed.');
+    } finally {
+      setLoadingAction(null);
+    }
+  }
+
+  async function searchCatalog(event: FormEvent) {
+    event.preventDefault();
+    if (!session || loading || !query.trim()) return;
+    setLoadingAction('catalog');
+    setError('');
+    setDetail(null);
+    setSelectedPolicy(null);
+    setPolicies(null);
+    try {
+      setPolicies((await getKnowledgePolicies(session.session_id, { query: query.trim(), status: 'published' })).policies);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Catalog unavailable.');
+    } finally {
+      setLoadingAction(null);
+    }
+  }
+
+  async function openDocument(policy: KnowledgePolicySummary) {
+    if (!session || loading) return;
+    setLoadingAction('document');
+    setError('');
+    setDetail(null);
+    setSelectedPolicy(policy);
+    try {
+      setDetail(await getKnowledgePolicy(session.session_id, policy.document_id, policy.document_version));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Policy unavailable.');
+    } finally {
+      setLoadingAction(null);
+    }
+  }
+
+  async function loadAudit() {
+    if (!session || loading) return;
+    setLoadingAction('audit');
+    setError('');
+    setAudits(null);
+    try {
+      setAudits((await getWorkspacePolicyAudit(session.session_id)).events);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Audit unavailable.');
+    } finally {
+      setLoadingAction(null);
+    }
+  }
+
+  const alert = (error || notice) && <div className="flag warning" role="alert">{error || notice}</div>;
+  const supportLogin = !supportSession ? (
+    <button className="btn primary" type="button" onClick={startSupport} disabled={supportStarting}>
+      {supportStarting ? 'Starting support session…' : 'Start Demo Support session'}
+    </button>
+  ) : (
+    <div className="actions">
+      <button className="btn" type="button" onClick={() => void refreshCases()} disabled={loading}>
+        {loadingAction === 'cases' ? 'Refreshing…' : 'Refresh queue'}
+      </button>
+      <button className="btn" type="button" onClick={() => { setCases(null); setResult(null); setOrder(''); setOrderLookupFailed(false); endSupport(); }}>End support session</button>
+    </div>
+  );
+
+  if (surface === 'orders') {
+    const linkedCases = visibleCases.filter((conversation) => conversation.order_id);
+    return <>
+      <PageHeading title="Orders" subtitle="Read-only order details for authorized support cases." actions={button('Open conversations', 'support')} />
+      <Unavailable>This is a case-linked directory, not unrestricted merchant order search. Order amounts and full store history are not available in this API.</Unavailable>
+      {alert}
+      <div className="grid g64">
+        <Panel title="Linked orders" subtitle="Orders in the current support queue" busy={loadingAction === 'cases'}>
+          {supportLogin}
+          {supportSession && <form className="stack" onSubmit={(event) => void lookup(event)} style={{ marginTop: 18 }}>
+            <label className="field">Select case
+              <select className="select" value={order} onChange={(event) => { setOrder(event.target.value); setResult(null); setOrderLookupFailed(false); }} disabled={loading} required>
+                <option value="">Choose a linked order</option>
+                {linkedCases.map((conversation) => <option key={conversation.conversation_id} value={conversation.conversation_id}>{conversation.order_id} · {conversation.conversation_id}</option>)}
+              </select>
+            </label>
+            <button className="btn primary" type="submit" disabled={loading || !order}>{loadingAction === 'order' ? 'Checking…' : 'Find order'}</button>
+            {loadingAction === 'cases' && <p className="helper" role="status" aria-live="polite">Loading the authorized support queue…</p>}
+            {!loading && !error && linkedCases.length === 0 && <p className="helper" role="status" aria-live="polite">No linked orders are available in the loaded support queue. Refresh the queue or open a case.</p>}
+          </form>}
+        </Panel>
+        <Panel title={result ? `${result.order_id} · order detail` : 'Order detail'} subtitle="Read-only server response" busy={loadingAction === 'order'}>
+          {loadingAction === 'order'
+            ? <p className="helper" role="status" aria-live="polite">Checking the authorized order record…</p>
+            : result
+              ? <Facts rows={Object.entries(result).map(([key, value]) => [key.replaceAll('_', ' '), value ?? 'Not provided'])} />
+              : orderLookupFailed
+                ? <Empty title="Order details unavailable" description="The lookup did not return order details. Review the error above and retry." icon="bag" />
+              : <Empty title="No order selected" description="Select a linked case to request its authorized order record." icon="bag" />}
+        </Panel>
+      </div>
+    </>;
+  }
+
+  if (surface === 'tickets') {
+    const openCases = visibleCases.filter((conversation) => conversation.state === 'HANDOFF_QUEUED' || conversation.state === 'HUMAN_ACTIVE');
+    return <>
+      <PageHeading title="Support tickets" subtitle="Follow up queued and human-active conversations." actions={button('Open conversations', 'support')} />
+      <Unavailable>Case-based follow-up view. No separate ticket entity, priority or SLA service is implemented.</Unavailable>
+      {alert}
+      <div className="grid g3" style={{ marginBottom: 16 }}>
+        {[
+          ['Open cases', openCases.length],
+          ['Waiting for human', visibleCases.filter((conversation) => conversation.state === 'HANDOFF_QUEUED').length],
+          ['Human active', visibleCases.filter((conversation) => conversation.state === 'HUMAN_ACTIVE').length],
+        ].map(([label, value]) => <div className="card metric" key={label}>
+          <div className="metric-name">{label}</div>
+          <div className="metric-value">{supportSession && hasQueueSnapshot ? value : '—'}</div>
+          <div className="metric-foot">Current support queue</div>
+        </div>)}
+      </div>
+      <Panel title="Case follow-up queue" subtitle="Server-owned conversation records" busy={loadingAction === 'cases'}>
+        {supportLogin}
+        <div className="tablewrap" style={{ marginTop: 18 }}>
+          <table className="table">
+            <thead><tr>{['Case', 'Customer', 'Order', 'Ownership', 'Action'].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
+            <tbody>
+              {visibleCases.map((conversation) => <tr key={conversation.conversation_id}>
+                <td>{conversation.conversation_id}</td>
+                <td>{conversation.customer_id ?? 'Not provided'}</td>
+                <td>{conversation.order_id ?? '—'}</td>
+                <td>{conversation.state.replaceAll('_', ' ')}</td>
+                <td><button className="btn sm" type="button" onClick={() => selectCase(conversation.conversation_id)}>Open case</button></td>
+              </tr>)}
+            </tbody>
+          </table>
+        </div>
+        {supportSession && loadingAction === 'cases' && <p className="helper" role="status" aria-live="polite">Loading the support queue…</p>}
+        {supportSession && !loading && !error && cases === null && visibleCases.length === 0 && <p className="helper" role="status" aria-live="polite">The queue has not been refreshed in this view yet. Refresh queue to check for cases.</p>}
+        {supportSession && !loading && !error && cases?.length === 0 && <p className="helper" role="status" aria-live="polite">No conversations are currently in the support queue.</p>}
+        {supportSession && error && hasQueueSnapshot && <p className="helper" role="status" aria-live="polite">The latest refresh failed. Showing the last available queue snapshot.</p>}
+      </Panel>
+    </>;
+  }
+
+  if (surface === 'playground') {
+    return <>
+      <PageHeading title="Retrieval playground" subtitle="Inspect published catalog records before testing customer answers." actions={button('Open knowledge base', 'knowledge')} />
+      <Unavailable>Catalog inspection only: this uses the published-policy search endpoint, not semantic retrieval, a generated answer, or an evaluation run.</Unavailable>
+      {alert}
+      <div className="grid g64">
+        <Panel title="Search published policies" subtitle="No model calls" busy={loadingAction === 'catalog'}>
+          <div className="policy-box">Search by a policy title or term. Select a result to inspect its source text and version.</div>
+          {!session
+            ? <button className="btn primary" type="button" style={{ marginTop: 16 }} onClick={startSession} disabled={starting}>{starting ? 'Starting workspace session…' : 'Start Demo Workspace session'}</button>
+            : <form className="composer" style={{ padding: 0, marginTop: 18, border: 0 }} onSubmit={(event) => void searchCatalog(event)}>
+              <input className="input" aria-label="Policy search query" value={query} maxLength={200} onChange={(event) => setQuery(event.target.value)} placeholder="Delivery policy" required />
+              <button className="btn primary" type="submit" disabled={loading}>{loadingAction === 'catalog' ? 'Searching…' : 'Search'}</button>
+            </form>}
+          <div className="stack" style={{ marginTop: 18 }}>
+            {loadingAction === 'catalog' && <p className="helper" role="status" aria-live="polite">Searching the published policy catalog…</p>}
+            {policies?.map((policy) => <button className="doc-row" type="button" key={`${policy.document_id}:${policy.document_version}`} onClick={() => void openDocument(policy)} disabled={loading}>
+              <div className="tile-icon"><Icon name="file" /></div>
+              <div className="txt"><b>{policy.title}</b><small>{policy.document_version} · {policy.status} · {policy.visibility}</small></div>
+            </button>)}
+            {!loading && policies === null && !error && session && <p className="helper">Search the catalog to see published policy records.</p>}
+            {!loading && policies?.length === 0 && <p className="helper" role="status" aria-live="polite">No published policy records match this search.</p>}
+          </div>
+        </Panel>
+        <Panel title="Evidence inspection" subtitle="Catalog source, not a validated answer" busy={loadingAction === 'document'}>
+          {loadingAction === 'document'
+            ? <p className="helper" role="status" aria-live="polite">Loading the selected policy source…</p>
+            : detail
+              ? <>
+                <Facts rows={[["Document", detail.document_id], ["Version", detail.document_version], ["Status", detail.status], ["Visibility", detail.visibility]]} />
+                {detail.sections.map((section, index) => <div className="source" key={`${section.section}:${index}`}><b>{section.section}</b>{section.content}</div>)}
+              </>
+              : selectedPolicy && error
+                ? <p className="helper" role="status" aria-live="polite">Could not load {selectedPolicy.title}. Select it again to retry the source request.</p>
+              : <Empty title="No source selected" description="Select a catalog record to inspect its sections." icon="flask" />}
+        </Panel>
+      </div>
+    </>;
+  }
+
+  if (surface === 'evaluations') {
+    return <>
+      <PageHeading title="AI evaluations" subtitle="Review the quality gates required before enabling unattended customer answers." actions={button('Retrieval playground', 'playground')} />
+      <Unavailable>No evaluation-results endpoint is exposed to this frontend. Historical benchmark results are not represented as live measurements.</Unavailable>
+      <div className="grid g64">
+        <Panel title="Planned test suite" subtitle="Release requirements; not measured results">
+          {['Policy version mismatch', 'Unauthorized order request', 'Ambiguous refund eligibility', 'Human takeover concurrency', 'Approval vs execution', 'Missing provider transaction'].map((item) => <div className="checkline" key={item}>
+            <div className="checkball wait"><Icon name="clock" /></div>
+            <div className="desc"><strong>{item}</strong><span>Evaluation evidence not connected</span></div>
+            <span className="badge gray">UNVERIFIED</span>
+          </div>)}
+        </Panel>
+        <Panel title="Evaluation release gate">
+          <p className="subtitle">Requires actual evaluation run IDs, model versions, failures and release decisions.</p>
+          <div className="notice-inline"><Icon name="shield" /> No unverified provider is marked qualified.</div>
+          <div style={{ marginTop: 18 }}>{button('Inspect knowledge', 'knowledge')}</div>
+        </Panel>
+      </div>
+    </>;
+  }
+
+  if (surface === 'onboarding') {
+    const steps = ['Workspace & scope', 'Connect store', 'Publish policies', 'Activate widget'];
+    const destinations: Surface[] = ['settings', 'integrations', 'knowledge', 'widget-preview'];
+    const titles = ['Configure your merchant workspace', 'Connect Shopify, read only', 'Publish company policies', 'Install your support widget'];
+    const descriptions = [
+      'Inspect existing workspace profile and authorized roles.',
+      'Verify each granted capability before requesting private store records.',
+      'Review, validate, index and publish policy releases through the server.',
+      'Preview the local customer support widget. Real storefront installation is not connected.',
+    ];
+    return <>
+      <PageHeading title="Merchant onboarding" subtitle="A guided setup for a safe first launch." actions={button('Preview widget', 'widget-preview')} />
+      <Unavailable>Local setup guide only. Shopify authorization and storefront activation cannot be completed using the uploaded API client.</Unavailable>
+      <div className="steps" role="group" aria-label="Merchant onboarding steps">
+        {steps.map((label, index) => <button
+          key={label}
+          className={`step ${index === step ? 'active' : ''}`}
+          type="button"
+          aria-current={index === step ? 'step' : undefined}
+          aria-controls="onboarding-step-content"
+          onClick={() => setStep(index)}
+        ><span className="num">{index + 1}</span><b>{label}</b></button>)}
+      </div>
+      <div className="grid g64">
+        <Panel title={titles[step]} subtitle={`STEP 0${step + 1} / ${steps[step]}`}>
+          <div id="onboarding-step-content" aria-live="polite" aria-atomic="true">
+            <p className="helper" role="status">Step {step + 1} of {steps.length}</p>
+            <div className="step-feature">
+              <p className="subtitle">{descriptions[step]}</p>
+              {button(['Workspace settings', 'Store integration', 'Open knowledge base', 'Preview storefront'][step], destinations[step], true)}
+            </div>
+          </div>
+          <hr className="separator" />
+          <div className="actions" style={{ justifyContent: 'space-between' }}>
+            <button className="btn" type="button" disabled={step === 0} onClick={() => setStep((current) => current - 1)}>Back</button>
+            <button className="btn primary" type="button" disabled={step === steps.length - 1} onClick={() => setStep((current) => current + 1)}>Continue</button>
+          </div>
+        </Panel>
+        <Panel title="Launch checklist" subtitle="Unverified states are not marked complete">
+          {steps.map((item) => <div className="checkline" key={item}>
+            <div className="checkball wait"><Icon name="clock" /></div>
+            <div className="desc"><strong>{item}</strong><span>Review required</span></div>
+          </div>)}
+        </Panel>
+      </div>
+    </>;
+  }
+
+  if (surface === 'integrations') {
+    return <>
+      <PageHeading title="Store integration" subtitle="Verify Shopify connection permissions and understand which data ResolveAI can actually retrieve." actions={button('Setup guide', 'onboarding')} />
+      <Unavailable><b>Read-only pilot.</b> Live Shopify authorization and capability checks are not connected in this frontend.</Unavailable>
+      <div className="grid g64">
+        <Panel title="Shopify connection" subtitle="No live connection asserted">
+          <Facts rows={[["Integration mode", "Read-only pilot"], ["Store verified", "Not verified"], ["Connection health", "Not checked"], ["Protected customer data", "Requires appropriate provider permissions"], ["Order history", "Provider restrictions may apply"]]} />
+        </Panel>
+        <Panel title="Data capability matrix" subtitle="A connection is not equivalent to data access">
+          {['Orders read', 'Fulfillment read', 'Payment status read', 'Existing refund status read'].map((item) => <div className="cap-row" key={item}>
+            <div><b>{item}</b><br /><span>Requires approved scopes</span></div>
+            <span className="badge gray">NOT VERIFIED</span>
+          </div>)}
+        </Panel>
+      </div>
+    </>;
+  }
+
+  if (surface === 'audit') {
+    return <>
+      <PageHeading title="Audit history" subtitle="Recorded policy lifecycle events." actions={button('Knowledge base', 'knowledge')} />
+      <Unavailable>Policy audit only. The current backend does not expose a unified conversation, refund and integration audit stream.</Unavailable>
+      {alert}
+      <Panel title="Policy activity log" subtitle="Latest 100 persisted events · merchant admin only" busy={loadingAction === 'audit'}>
+        {!session
+          ? <button className="btn primary" type="button" onClick={startSession} disabled={starting}>{starting ? 'Starting workspace session…' : 'Start Demo Workspace session'}</button>
+          : <button className="btn" type="button" onClick={() => void loadAudit()} disabled={loading}>
+            {loadingAction === 'audit' ? 'Loading…' : 'Refresh audit history'}
+          </button>}
+        <div className="tablewrap" style={{ marginTop: 18 }}>
+          <table className="table">
+            <thead><tr>{['Time', 'Event', 'Actor', 'Document', 'Version'].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
+            <tbody>{audits?.map((event) => <tr key={event.event_id}>
+              <td>{event.created_at}</td><td>{event.action}</td><td>{event.actor_id}</td><td>{event.document_id}</td><td>{event.document_version}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>
+        {session && loadingAction === 'audit' && <p className="helper" role="status" aria-live="polite">Loading policy audit events…</p>}
+        {session && !loading && !error && audits === null && <p className="helper">Refresh audit history to load persisted policy events.</p>}
+        {session && !loading && audits?.length === 0 && <p className="helper" role="status" aria-live="polite">No policy audit events were returned.</p>}
+      </Panel>
+    </>;
+  }
+
+  return null;
 }
