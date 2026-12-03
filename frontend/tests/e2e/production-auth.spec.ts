@@ -121,7 +121,7 @@ test("production entry keeps merchant wording and mobile navigation accessible",
   await expect(page.getByRole("heading", { name: /^Welcome, .+\.$/ })).toBeVisible();
   await expect(page.getByRole("button", { name: "Open inbox" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Review refunds" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Manage policies" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Published public policy versions/ })).toBeVisible();
   await expect(page.getByText("LOCAL SYNTHETIC DEMO", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Start Demo/ })).toHaveCount(0);
 

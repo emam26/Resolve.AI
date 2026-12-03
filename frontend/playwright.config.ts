@@ -1,5 +1,6 @@
 import { defineConfig } from "@playwright/test";
 import { fileURLToPath } from "node:url";
+import { localBackendEnv } from "./tests/e2e/local-backend";
 
 const frontendRoot = fileURLToPath(new URL(".", import.meta.url));
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -10,10 +11,15 @@ const pythonExecutable = process.env.RESOLVEAI_PYTHON ?? (
 );
 const npmExecutable = process.platform === "win32" ? "npm.cmd" : "npm";
 const configuredBrowser = process.env.RESOLVEAI_PLAYWRIGHT_EXECUTABLE;
-const apiPort = process.env.RESOLVEAI_PLAYWRIGHT_API_PORT ?? "8000";
-const frontendPort = process.env.RESOLVEAI_PLAYWRIGHT_FRONTEND_PORT ?? "5173";
-const apiBaseUrl = process.env.VITE_API_BASE_URL ?? `http://127.0.0.1:${apiPort}`;
-const productionAuthMode = process.env.VITE_AUTH_MODE === "production";
+const apiPort = process.env.RESOLVEAI_PLAYWRIGHT_API_PORT ?? "18671";
+const frontendPort = process.env.RESOLVEAI_PLAYWRIGHT_FRONTEND_PORT ?? "18672";
+for (const port of [apiPort, frontendPort]) {
+  if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+    throw new Error("Playwright ports must be valid TCP port numbers");
+  }
+}
+if (Number(apiPort) === Number(frontendPort)) throw new Error("Playwright ports must be distinct");
+const apiBaseUrl = `http://127.0.0.1:${apiPort}`;
 
 export default defineConfig({
   testDir: "./tests/e2e",
@@ -32,22 +38,16 @@ export default defineConfig({
     {
       command: `"${pythonExecutable}" -m uvicorn backend.app.main:app --host 127.0.0.1 --port ${apiPort}`,
       cwd: repositoryRoot,
-      // /docs is available on both the current app and older local processes,
-      // allowing reuse without starting a second server on the same port.
       url: `http://127.0.0.1:${apiPort}/docs`,
-      reuseExistingServer: !productionAuthMode,
+      reuseExistingServer: false,
       timeout: 120_000,
-      env: {
-        RESOLVEAI_DATABASE_URL: "sqlite+pysqlite:///:memory:",
-        RESOLVEAI_POLICY_RETRIEVAL: "lexical",
-        RESOLVEAI_CORS_ORIGINS: `http://127.0.0.1:${frontendPort},http://localhost:${frontendPort}`,
-      },
+      env: localBackendEnv(frontendPort),
     },
     {
-      command: `${npmExecutable} run dev -- --host 127.0.0.1 --port ${frontendPort}`,
+      command: `${npmExecutable} run dev -- --host 127.0.0.1 --port ${frontendPort} --strictPort`,
       cwd: frontendRoot,
       url: `http://127.0.0.1:${frontendPort}`,
-      reuseExistingServer: !productionAuthMode,
+      reuseExistingServer: false,
       timeout: 120_000,
       env: {
         VITE_API_BASE_URL: apiBaseUrl,
