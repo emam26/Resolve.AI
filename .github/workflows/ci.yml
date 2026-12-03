@@ -62,3 +62,31 @@ jobs:
         run: npx playwright test --config=playwright.gateway.config.ts
         env:
           VITE_AUTH_MODE: production
+
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: resolveai_ci
+          POSTGRES_PASSWORD: synthetic_ci_only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U resolveai_ci -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -r backend/requirements.txt
+      - name: Migrated disposable PostgreSQL integration suites
+        env:
+          RESOLVEAI_CI_PG_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: python scripts/verify_ci_postgres.py

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from threading import Barrier
 import os
 from uuid import uuid4
 
@@ -91,3 +92,71 @@ def test_postgres_shared_rolling_scopes_do_not_clear_live_reservations(postgres_
         second.reserve_scopes((minute, day), 10, now + timedelta(seconds=61))
     ledger.complete(pending, 10, now + timedelta(seconds=61))
     assert second.snapshot(day, now + timedelta(seconds=61)).tokens_used == 10
+
+
+def test_postgres_rolling_minute_and_day_reservations_are_atomic(postgres_url: str) -> None:
+    suffix = uuid4().hex
+    minute = f"rolling:account:groq:minute:{suffix}"
+    day = f"rolling:account:groq:day:{suffix}"
+    ledger = QuotaLedger(postgres_url, reconcile_on_startup=False)
+    now = datetime.now(timezone.utc)
+    for scope, seconds in ((minute, 60), (day, 86400)):
+        ledger.configure_scope(
+            scope, provider="groq", request_limit=2, token_limit=20,
+            concurrency_limit=2, reset_at=now + timedelta(seconds=seconds),
+            window_seconds=seconds,
+        )
+    barrier = Barrier(8, timeout=10)
+
+    def run(_):
+        worker = QuotaLedger(postgres_url, reconcile_on_startup=False)
+        barrier.wait()
+        try:
+            reservation = worker.reserve_scopes((minute, day), 10, now)
+        except QuotaExceeded:
+            return False
+        worker.complete(reservation, 10, now + timedelta(seconds=1))
+        return True
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert sum(pool.map(run, range(8))) == 2
+    for scope in (minute, day):
+        snapshot = ledger.snapshot(scope, now + timedelta(seconds=1))
+        assert (snapshot.requests_used, snapshot.tokens_used, snapshot.in_flight) == (2, 20, 0)
+
+
+def test_postgres_provider_recovery_probe_is_shared_between_workers(postgres_url: str) -> None:
+    from backend.app.ai.model_control import ModelDescriptor, ModelRegistry, QualificationEvidence
+
+    suffix = uuid4().hex
+    models = [
+        ModelDescriptor(
+            provider="groq", model_id=f"probe-{suffix}-{i}",
+            capabilities=frozenset({"text", "structured_outputs"}),
+            structured_output_supported=True, free_eligible=True, privacy_eligible=True,
+            quota_scope=f"probe-{suffix}-{i}",
+        )
+        for i in range(2)
+    ]
+    registry = ModelRegistry(postgres_url, initialize_schema=False)
+    registry.upsert_discovered(models)
+    for model in models:
+        registry.admit(model.model_key, model, QualificationEvidence(1, .95, 1, 1, 0, 0, 50, "pg-probe"))
+        registry.activate(model.model_key)
+    registry.update_runtime(models[0].model_key, success=False, failure_kind="rate_limited", cooldown_seconds=1)
+    now = datetime.now(timezone.utc) + timedelta(seconds=2)
+    barrier = Barrier(2, timeout=10)
+
+    def attempt(i):
+        worker = ModelRegistry(postgres_url, initialize_schema=False)
+        barrier.wait()
+        return worker.claim_recovery_probe(models[i].model_key, f"probe-{suffix}-{i}", now)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(attempt, range(2)))
+    assert results.count((True, True)) == 1
+    assert results.count((False, False)) == 1
+    winner = results.index((True, True))
+    assert ModelRegistry(postgres_url, initialize_schema=False).get(models[winner].model_key).recovery_probe_in_progress
+    registry.finish_recovery_probe(models[winner].model_key, f"probe-{suffix}-{winner}", success=None)
+    assert not registry.get(models[winner].model_key).recovery_probe_in_progress
