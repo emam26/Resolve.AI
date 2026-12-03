@@ -896,13 +896,59 @@ class QuotaScopeConfig:
 class QuotaLedger:
     """Durable quota reservations with conservative restart reconciliation."""
 
-    def __init__(self, database_url: str = "sqlite+pysqlite:///:memory:", *, engine=None) -> None:
+    def __init__(
+        self, database_url: str = "sqlite+pysqlite:///:memory:", *,
+        engine=None, reconcile_on_startup: bool = True,
+    ) -> None:
         self._engine = engine or create_database_engine(database_url)
         if self._engine.dialect.name == "sqlite":
             Base.metadata.create_all(self._engine)
         self._session_factory = sessionmaker(self._engine, expire_on_commit=False)
         self._lock = threading.RLock()
-        self.reconcile_in_flight()
+        # Never clear another live worker's reservations. The legacy default
+        # is for isolated/offline ledgers; shared customer startup opts out.
+        if reconcile_on_startup:
+            self.reconcile_in_flight()
+
+    @staticmethod
+    def rolling_account_scopes(provider: ProviderName) -> tuple[str, str]:
+        return (f"rolling:account:{provider}:minute", f"rolling:account:{provider}:day")
+
+    @staticmethod
+    def _rolling_usage(session, row: QuotaWindowRow, current: datetime) -> QuotaSnapshot:
+        """Count a conservative sliding window from durable dispatch records.
+
+        Count outstanding reservations even past the cutoff. Settled usage
+        remains chargeable until a full window after completion; this avoids
+        forgetting tokens produced after the request began. Release is allowed
+        only before dispatch. No window-boundary burst or restart reset.
+        """
+        cutoff = current - timedelta(seconds=row.window_seconds)
+        records = session.scalars(
+            select(QuotaReservationRow).where(
+                QuotaReservationRow.scope_key == row.scope_key,
+                QuotaReservationRow.state != "RELEASED",
+                (
+                    (QuotaReservationRow.state == "RESERVED")
+                    | (QuotaReservationRow.created_at > cutoff)
+                    | (QuotaReservationRow.completed_at > cutoff)
+                ),
+            )
+        ).all()
+        tokens = sum(
+            entry.estimated_tokens if entry.actual_tokens is None else entry.actual_tokens
+            for entry in records
+        )
+        expiries = [
+            max(_utc(entry.created_at), _utc(entry.completed_at or entry.created_at))
+            + timedelta(seconds=row.window_seconds)
+            for entry in records if entry.state != "RESERVED"
+        ]
+        return QuotaSnapshot(
+            row.scope_key, row.request_limit, row.token_limit, row.concurrency_limit,
+            len(records), tokens, sum(entry.state == "RESERVED" for entry in records),
+            min(expiries, default=current + timedelta(seconds=row.window_seconds)),
+        )
 
     def configure_scope(
         self,
@@ -1103,8 +1149,10 @@ class QuotaLedger:
             row = session.get(QuotaWindowRow, scope_key)
             if row is None:
                 raise QuotaUnavailable("verified quota is not configured")
+            if scope_key.startswith("rolling:account:"):
+                return self._rolling_usage(session, row, current)
             reset_at = _utc(row.reset_at)
-            if reset_at <= current:
+            if reset_at <= current and not row.in_flight:
                 return QuotaSnapshot(scope_key, row.request_limit, row.token_limit, row.concurrency_limit, 0, 0, row.in_flight, reset_at)
             return QuotaSnapshot(
                 scope_key,
@@ -1140,7 +1188,15 @@ class QuotaLedger:
                 row = session.get(QuotaWindowRow, scope_key, with_for_update=True)
                 if row is None:
                     raise QuotaUnavailable("verified quota is not configured")
-                if _utc(row.reset_at) <= current:
+                if scope_key.startswith("rolling:account:"):
+                    snapshot = self._rolling_usage(session, row, current)
+                    row.requests_used = snapshot.requests_used
+                    row.tokens_used = snapshot.tokens_used
+                    row.in_flight = snapshot.in_flight
+                    row.reset_at = snapshot.reset_at
+                elif _utc(row.reset_at) <= current:
+                    if row.in_flight:
+                        raise QuotaExceeded("previous quota window still has in-flight requests")
                     row.requests_used = 0
                     row.tokens_used = 0
                     row.reset_at = current + timedelta(seconds=row.window_seconds)
@@ -1324,10 +1380,22 @@ class AdaptiveModelRouter:
         quota_ledger: QuotaLedger,
         *,
         account_scope_prefix: str | None = None,
+        require_rolling_account_limits: bool = False,
     ) -> None:
         self._registry = registry
         self._quota = quota_ledger
         self._account_scope_prefix = account_scope_prefix
+        self._require_rolling_account_limits = require_rolling_account_limits
+
+    def _scope_keys(self, model: RegisteredModel, request: RouteRequest) -> tuple[str, ...]:
+        keys = [model.quota_scope]
+        if self._account_scope_prefix:
+            keys.append(f"{self._account_scope_prefix}{model.provider}")
+        if self._require_rolling_account_limits:
+            keys.extend(self._quota.rolling_account_scopes(model.provider))
+        if request.execution_mode == "evaluation" and request.experiment_scope_key:
+            keys.append(request.experiment_scope_key)
+        return tuple(dict.fromkeys(keys))
 
     def select(self, request: RouteRequest, now: datetime | None = None) -> RouteDecision | None:
         if request.execution_mode == "customer" and request.experiment_scope_key is not None:
@@ -1387,11 +1455,7 @@ class AdaptiveModelRouter:
                 continue
             if model.health_cooldown_until and model.health_cooldown_until > current:
                 continue
-            scope_keys = [model.quota_scope]
-            if self._account_scope_prefix:
-                scope_keys.append(f"{self._account_scope_prefix}{model.provider}")
-            if request.execution_mode == "evaluation":
-                scope_keys.append(request.experiment_scope_key)
+            scope_keys = self._scope_keys(model, request)
             snapshots = []
             try:
                 for scope_key in dict.fromkeys(scope_keys):
@@ -1433,11 +1497,7 @@ class AdaptiveModelRouter:
                 item[1].model_key,
             ),
         ):
-            scope_keys = [model.quota_scope]
-            if self._account_scope_prefix:
-                scope_keys.append(f"{self._account_scope_prefix}{model.provider}")
-            if request.execution_mode == "evaluation":
-                scope_keys.append(request.experiment_scope_key)
+            scope_keys = self._scope_keys(model, request)
             try:
                 reservation = self._quota.reserve_scopes(
                     tuple(dict.fromkeys(scope_keys)), request.estimated_tokens, current

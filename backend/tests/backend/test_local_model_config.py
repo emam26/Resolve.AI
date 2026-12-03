@@ -49,7 +49,10 @@ def test_external_startup_initializes_customer_and_account_quota_scopes(monkeypa
 
     monkeypatch.setattr(app_module, "ModelRegistry", FakeRegistry)
     monkeypatch.setattr(app_module, "QuotaLedger", FakeLedger)
-    monkeypatch.setattr(app_module, "build_provider_adapter", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(
+        app_module, "build_provider_adapter",
+        lambda *_args, **_kwargs: SimpleNamespace(provider="groq", model_id="qualified"),
+    )
     settings = ResolveAISettings(
         _env_file=None,
         database_url="postgresql://synthetic.invalid/resolveai",
@@ -58,6 +61,7 @@ def test_external_startup_initializes_customer_and_account_quota_scopes(monkeypa
         provider_request_quota=48,
         provider_token_quota=50_000,
         provider_max_concurrency=2,
+        customer_provider_limits_json='{"groq":{"rpm":5,"tpm":10000,"rpd":40,"tpd":40000,"concurrency":1}}',
         groq_enabled=True,
         groq_model="qualified",
         groq_api_key="synthetic-key",
@@ -67,10 +71,22 @@ def test_external_startup_initializes_customer_and_account_quota_scopes(monkeypa
 
     assert provider is not None
     configs = captured["configs"]
-    assert {config.scope_key for config in configs} == {"groq:qualified", "account:groq"}
-    assert all(config.request_limit == 48 for config in configs)
-    assert all(config.token_limit == 50_000 for config in configs)
-    assert all(config.window_seconds == 86_400 for config in configs)
+    by_key = {config.scope_key: config for config in configs}
+    assert set(by_key) == {
+        "groq:qualified", "account:groq",
+        "rolling:account:groq:minute", "rolling:account:groq:day",
+    }
+    assert by_key["account:groq"].request_limit == 48
+    assert by_key["rolling:account:groq:minute"].request_limit == 5
+    assert by_key["rolling:account:groq:minute"].token_limit == 10_000
+    assert by_key["rolling:account:groq:minute"].window_seconds == 60
+    assert by_key["rolling:account:groq:day"].token_limit == 40_000
+    assert by_key["rolling:account:groq:day"].concurrency_limit == 1
+
+    # Keys alone do not authorize a provider without explicit account caps.
+    assert _configured_external_policy_response_provider(
+        settings.model_copy(update={"customer_provider_limits_json": "{}"})
+    ) is None
 
 
 def test_evaluation_mode_keeps_external_customer_provider_disabled() -> None:

@@ -215,8 +215,13 @@ def _configured_external_policy_response_provider(
         return None
     try:
         registry = ModelRegistry(database_url, initialize_schema=False)
-        quota = QuotaLedger(database_url)
-        models = registry.list()
+        quota = QuotaLedger(database_url, reconcile_on_startup=False)
+        verified_limits = settings.customer_provider_limits()
+        provider_order = tuple(settings.customer_llm_provider_order.split(","))
+        models = tuple(
+            model for model in registry.list()
+            if model.provider in provider_order and model.provider in verified_limits
+        )
         if not models:
             return None
         reset_at = datetime.now(timezone.utc) + timedelta(
@@ -241,9 +246,24 @@ def _configured_external_policy_response_provider(
                 if previous is not None and previous.provider != candidate.provider:
                     raise ValueError("one quota scope cannot represent multiple providers")
                 scopes[scope_key] = candidate
+        for provider in {model.provider for model in models}:
+            limits = verified_limits[provider]
+            for scope_key, seconds, requests, tokens in (
+                (f"rolling:account:{provider}:minute", 60, limits["rpm"], limits["tpm"]),
+                (f"rolling:account:{provider}:day", 86_400, limits["rpd"], limits["tpd"]),
+            ):
+                if scope_key in scopes:
+                    raise ValueError("reserved rolling quota scope collision")
+                scopes[scope_key] = QuotaScopeConfig(
+                    scope_key=scope_key, provider=provider,
+                    request_limit=requests, token_limit=tokens,
+                    concurrency_limit=min(settings.provider_max_concurrency, limits["concurrency"]),
+                    window_seconds=seconds,
+                    reset_at=datetime.now(timezone.utc) + timedelta(seconds=seconds),
+                )
         quota.ensure_scopes(*scopes.values())
         adapters = {}
-        for model in registry.list():
+        for model in models:
             try:
                 adapters[model.model_key] = build_provider_adapter(
                     model.provider,
@@ -256,13 +276,16 @@ def _configured_external_policy_response_provider(
         if not adapters:
             return None
         return RoutedPolicyAnswerProvider(
-            AdaptiveModelRouter(registry, quota, account_scope_prefix="account:"),
+            AdaptiveModelRouter(
+                registry, quota, account_scope_prefix="account:",
+                require_rolling_account_limits=True,
+            ),
             adapters,
             estimated_tokens=settings.provider_max_output_tokens,
             deadline_ms=settings.provider_timeout_seconds * 1000,
             max_attempts=3,
             total_budget_seconds=settings.customer_llm_budget_seconds,
-            provider_order=tuple(settings.customer_llm_provider_order.split(",")),
+            provider_order=provider_order,
         )
     except (QuotaUnavailable, SQLAlchemyError, OSError, ValueError):
         # Startup and local deterministic operation must not depend on a live

@@ -720,3 +720,55 @@ def test_preferred_providers_skip_unqualified_and_exhausted_capacity() -> None:
     assert router.select(request) is None
     assert ledger.snapshot("account:gemini").requests_used == 0
     assert ledger.snapshot("account:cloudflare").requests_used == 0
+
+
+def test_rolling_account_windows_charge_actual_usage_and_block_boundary_bursts(tmp_path) -> None:
+    url = f"sqlite+pysqlite:///{tmp_path / 'rolling-gateway.db'}"
+    ledger = QuotaLedger(url, reconcile_on_startup=False)
+    minute, day = ledger.rolling_account_scopes("groq")
+    now = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+    for scope, seconds, requests, tokens in ((minute, 60, 2, 30), (day, 86400, 3, 60)):
+        ledger.configure_scope(
+            scope, provider="groq", request_limit=requests, token_limit=tokens,
+            concurrency_limit=1, reset_at=now + timedelta(seconds=seconds),
+            window_seconds=seconds,
+        )
+    first = ledger.reserve_scopes((minute, day), 20, now)
+    another_worker = QuotaLedger(url, reconcile_on_startup=False)
+    assert another_worker.snapshot(minute, now).in_flight == 1
+    with pytest.raises(QuotaExceeded):
+        another_worker.reserve_scopes((minute, day), 10, now + timedelta(seconds=61))
+    ledger.complete(first, 10, now + timedelta(seconds=61))
+    second = another_worker.reserve_scopes((minute, day), 20, now + timedelta(seconds=62))
+    another_worker.complete(second, 15, now + timedelta(seconds=62))
+    assert ledger.snapshot(minute, now + timedelta(seconds=62)).tokens_used == 25
+    with pytest.raises(QuotaExceeded):
+        ledger.reserve_scopes((minute, day), 1, now + timedelta(seconds=120))
+    third = ledger.reserve_scopes((minute, day), 20, now + timedelta(seconds=123))
+    ledger.complete(third, 20, now + timedelta(seconds=123))
+    with pytest.raises(QuotaExceeded):
+        ledger.reserve_scopes((minute, day), 1, now + timedelta(seconds=200))
+    assert ledger.snapshot(day, now + timedelta(seconds=200)).requests_used == 3
+    assert ledger.snapshot(day, now + timedelta(seconds=200)).tokens_used == 45
+
+
+def test_rolling_scope_required_by_customer_router() -> None:
+    registry, ledger = ModelRegistry(), QuotaLedger()
+    model = _descriptor("requires-windows", provider="groq")
+    registry.upsert_discovered([model])
+    registry.admit(model.model_key, model, _evidence())
+    registry.activate(model.model_key)
+    _configure_routing_scopes(ledger, (model,))
+    router = AdaptiveModelRouter(
+        registry, ledger, account_scope_prefix="account:", require_rolling_account_limits=True,
+    )
+    assert router.select(RouteRequest(estimated_tokens=20)) is None
+
+
+@pytest.mark.parametrize("limits", [
+    '[]', '{"groq":{"rpm":1}}',
+    '{"groq":{"rpm":true,"tpm":100,"rpd":5,"tpd":1000,"concurrency":1}}',
+])
+def test_verified_provider_limits_reject_incomplete_or_invalid_values(limits) -> None:
+    with pytest.raises(ValueError):
+        ResolveAISettings(_env_file=None, customer_provider_limits_json=limits)
