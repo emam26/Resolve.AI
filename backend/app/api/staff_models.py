@@ -3,13 +3,33 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.app.contracts import ActorSummary
+from backend.app.rag.models import PolicyEvidence
 
 
 class StaffModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class PolicyPreviewRequest(StaffModel):
+    query: str = Field(min_length=1, max_length=500)
+
+    @field_validator("query", mode="before")
+    @classmethod
+    def trim_query(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class PolicyPreviewResponse(StaffModel):
+    answer: str | None
+    evidence: list[PolicyEvidence]
+    grounded: bool
+    needs_handoff: bool
+    retrieval_mode: Literal["lexical", "semantic", "semantic_unavailable"]
+    generation_mode: Literal["deterministic"] = "deterministic"
+    citation_ids: list[str]
 
 
 class RecentActivity(StaffModel):

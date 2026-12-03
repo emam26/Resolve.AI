@@ -35,7 +35,7 @@ from backend.app.config import (
     get_settings,
     validate_trusted_origins,
 )
-from backend.app.ai.answer import PolicyRetriever
+from backend.app.ai.answer import PolicyRetriever, answer_from_published_policy
 from backend.app.ai.generation import PolicyAnswerProvider
 from backend.app.ai.investigation import InvestigationModel
 from backend.app.ai.local_transformers import LocalTransformersPolicyAnswerProvider
@@ -86,6 +86,8 @@ from backend.app.api.staff_models import (
     PolicyAuditResponse,
     PolicyDocumentResponse,
     PolicyListResponse,
+    PolicyPreviewRequest,
+    PolicyPreviewResponse,
     PolicySectionResponse,
     PolicyValidationResponse,
     PolicyVersionResponse,
@@ -138,15 +140,20 @@ def _configured_policy_components(
         local_files_only=True,
     )
     return (
-        PgVectorPolicyRetriever(database_url, provider),
+        PgVectorPolicyRetriever(
+            database_url, provider,
+            managed_only=settings.environment.casefold() == "production",
+        ),
         ManagedPolicyIndexUpdater(database_url, provider),
     )
 
 
-def _configured_policy_retriever(database_url: str) -> PolicyRetriever | None:
-    """Opt into local semantic retrieval only for an explicitly configured PG app."""
+def _configured_policy_retriever(
+    database_url: str, settings: ResolveAISettings | None = None
+) -> PolicyRetriever | None:
+    """Configure semantic retrieval using the same explicit app settings."""
 
-    components = _configured_policy_components(database_url)
+    components = _configured_policy_components(database_url, settings)
     return components[0] if components is not None else None
 
 
@@ -448,7 +455,7 @@ def create_app(
         if configured_components is not None:
             configured_policy_retriever, configured_policy_index_updater = configured_components
     elif configured_policy_retriever is None:
-        configured_policy_retriever = _configured_policy_retriever(configured_database_url)
+        configured_policy_retriever = _configured_policy_retriever(configured_database_url, settings)
     configured_commerce_repository = (
         commerce_repository
         if commerce_repository is not None
@@ -462,6 +469,7 @@ def create_app(
     if production_environment and (
         settings.policy_retrieval.casefold() != "semantic"
         or not isinstance(configured_policy_retriever, PgVectorPolicyRetriever)
+        or not configured_policy_retriever.managed_only
     ):
         raise ValueError(
             "production requires managed PostgreSQL policy retrieval; "
@@ -662,11 +670,12 @@ def create_app(
         # protected knowledge-management surface.  This preserves the API's
         # 401 contract even when an unauthenticated caller sends malformed
         # mutation input, without revealing policy details.
-        if (
-            path.startswith("/api/v1/knowledge/policies")
-            and _actor_for_request(request) is None
-        ):
-            return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+        if path.startswith("/api/v1/knowledge/policies") or path == "/api/v1/knowledge/playground":
+            actor = _actor_for_request(request)
+            if actor is None:
+                return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+            if path == "/api/v1/knowledge/playground" and actor.role != "merchant_admin":
+                return _error(403, "forbidden", "Policy preview requires a merchant administrator.")
         if path.endswith("/auth/demo-login") and any(
             error.get("loc", ())[-1:] == ("demo_actor_id",) for error in errors
         ):
@@ -810,6 +819,90 @@ def create_app(
         except ForbiddenOperation as exc:
             return _error(403, "forbidden", str(exc))
 
+    @router.post("/knowledge/playground", response_model=PolicyPreviewResponse)
+    async def preview_policy_answer(
+        request: PolicyPreviewRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        actor = current_actor(authorization)
+        if actor is None:
+            return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+        if actor.role != "merchant_admin":
+            return _error(403, "forbidden", "Policy preview requires a merchant administrator.")
+        # A preview never calls a model or writes conversation/customer state.
+        # Use the configured retrieval path, not a separate search pipeline.
+        result = answer_from_published_policy(
+            request.query,
+            audience="customer",
+            corpus=() if production_environment or configured_policy_retriever is not None else get_policy_corpus(),
+            policy_retriever=configured_policy_retriever,
+            response_provider=None,
+            top_k=3,
+        )
+        evidence = result.evidence
+        safe = all(
+            item.status == "published" and item.visibility == "public" and item.is_active
+            for item in evidence
+        )
+        # Production previews must be backed by the active managed version,
+        # even if an existing legacy embedding has a high score.
+        if production_environment and safe:
+            try:
+                for item in evidence:
+                    version = service.policy_repository.get(
+                        item.document_id, item.document_version
+                    )
+                    if not (
+                        version
+                        and version.state == "PUBLISHED"
+                        and version.is_active
+                        and version.index_state == "READY"
+                        and version.visibility == "public"
+                        and version.release_id == item.release_id
+                        and any(
+                            section.section == item.section and section.text == item.text
+                            for section in version.sections
+                        )
+                    ):
+                        safe = False
+                        break
+            except SQLAlchemyError:
+                safe = False
+        if not (safe and result.grounded and evidence and result.answer is not None):
+            return PolicyPreviewResponse(
+                answer=None, evidence=[], grounded=False, needs_handoff=True,
+                retrieval_mode=result.retrieval_mode, citation_ids=[],
+            )
+        return PolicyPreviewResponse(
+            answer=result.answer, evidence=evidence, grounded=True,
+            needs_handoff=False, retrieval_mode=result.retrieval_mode,
+            citation_ids=result.citation_ids,
+        )
+
+    @router.get("/knowledge/evaluation-report")
+    async def evaluation_report(authorization: str | None = Header(default=None)):
+        actor = current_actor(authorization)
+        if actor is None:
+            return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+        if actor.role != "merchant_admin":
+            return _error(403, "forbidden", "Evaluation results require a merchant administrator.")
+        from pathlib import Path
+        from backend.app.rag.evaluation_report import validate_snapshot_json, snapshot_is_current
+
+        path = Path(__file__).resolve().parents[1] / "rag" / "evaluation_snapshot.json"
+        try:
+            raw = path.read_bytes()
+            if len(raw) > 100_000:
+                raise ValueError("oversized report")
+            snapshot = validate_snapshot_json(raw)
+            current = snapshot_is_current(snapshot)
+        except (OSError, ValueError):
+            return {"status": "unavailable", "report": None}
+        return {
+            "status": "current" if current else "historical",
+            "report": snapshot.model_dump(mode="json"),
+        }
+
     @router.get("/knowledge/policies", response_model=PolicyListResponse)
     async def list_knowledge_policies(
         q: str | None = Query(default=None, max_length=200),
@@ -822,7 +915,7 @@ def create_app(
             return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
         if actor.role not in {"support_agent", "refund_approver", "merchant_admin"}:
             return _error(403, "forbidden", "knowledge access requires a staff role")
-        records = _matching_policy_records(
+        records = [] if production_environment else _matching_policy_records(
             query=q,
             status=status if status in {"draft", "unpublished", "published"} else None,
             visibility=visibility,
@@ -869,7 +962,7 @@ def create_app(
             return _error(403, "forbidden", "knowledge access requires a staff role")
         records = [
             record
-            for record in get_policy_corpus()
+            for record in (() if production_environment else get_policy_corpus())
             if record.document_id == document_id
             and (version is None or record.document_version == version)
         ]
@@ -1252,7 +1345,7 @@ def create_app(
             return _error(403, "forbidden", "workspace settings require merchant_admin")
         return WorkspaceSettingsResponse(
             merchant_name="ResolveAI Demo Merchant",
-            policy_source="POLICY_CORPUS",
+            policy_source="MANAGED_POSTGRESQL" if production_environment else "POLICY_CORPUS",
             policy_retrieval_mode=(
                 "semantic" if configured_policy_retriever is not None else "lexical"
             ),

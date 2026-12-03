@@ -80,6 +80,47 @@ export interface PolicyEvidence {
   text: string;
 }
 
+export interface PolicyPreviewResponse {
+  answer: string | null;
+  evidence: PolicyEvidence[];
+  grounded: boolean;
+  needs_handoff: boolean;
+  retrieval_mode: RetrievalMode;
+  generation_mode: "deterministic";
+  citation_ids: string[];
+}
+
+export interface EvaluationReportResponse {
+  status: "current" | "historical" | "unavailable";
+  report: null | {
+    measurement_time_utc: string;
+    suite: string;
+    corpus: string;
+    case_count: number;
+    supported_case_count: number;
+    retrieval_mode: string;
+    generation_mode: string;
+    source_sha256: string;
+    corpus_labels_sha256: string;
+    code_revision: string | null;
+    metrics: Record<string, { value: number; numerator: number; denominator: number }>;
+  };
+}
+
+export function getEvaluationReport(sessionId: string, signal?: AbortSignal): Promise<EvaluationReportResponse> {
+  return requestJson<EvaluationReportResponse>("/api/v1/knowledge/evaluation-report", { signal }, sessionId);
+}
+
+export function previewPolicyAnswer(
+  sessionId: string, query: string, signal?: AbortSignal,
+): Promise<PolicyPreviewResponse> {
+  return requestJson<PolicyPreviewResponse>(
+    "/api/v1/knowledge/playground",
+    { method: "POST", body: JSON.stringify({ query }), signal },
+    sessionId,
+  );
+}
+
 export type RefundState =
   | "PENDING_REVIEW"
   | "APPROVED_EXTERNAL_ACTION_REQUIRED"

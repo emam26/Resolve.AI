@@ -123,6 +123,29 @@ def test_knowledge_validation_uses_verified_cookie_or_bearer_identity() -> None:
     assert response.json()["error"]["code"] == "validation_error"
 
 
+def test_policy_preview_enforces_cookie_auth_and_csrf() -> None:
+    settings = _settings()
+    accounts = json.loads(settings.production_auth_users_json.get_secret_value())
+    accounts[0].update(actor_id="merchant_admin_001", role="merchant_admin",
+                       customer_id=None, permissions=["workspace:read"])
+    settings.production_auth_users_json = SecretStr(json.dumps(accounts))
+    client = TestClient(create_app(settings=settings))
+    path = "/api/v1/knowledge/playground"
+    assert client.post(path, json={"query": "shipment delayed"}).status_code == 401
+    login = client.post("/api/v1/auth/login", json={
+        "username": "alice", "password": "correct horse battery staple"
+    })
+    assert login.status_code == 200
+    assert client.post(path, json={"query": "shipment delayed"}).status_code == 403
+    assert client.post(path, headers={"X-CSRF-Token": "wrong"},
+                       json={"query": "shipment delayed"}).status_code == 403
+    headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+    assert client.post(path, headers=headers, json={}).status_code == 422
+    response = client.post(path, headers=headers, json={"query": "shipment delayed"})
+    assert response.status_code == 200
+    assert response.json()["generation_mode"] == "deterministic"
+
+
 def test_configured_hosted_origin_allows_credentialed_preflight() -> None:
     settings = _settings()
     settings.cors_origins = "https://resolveai.pages.dev"
@@ -437,3 +460,77 @@ def test_postgres_readiness_requires_supported_head_and_schema(monkeypatch) -> N
         tables=set(REQUIRED_POSTGRES_TABLES) - {"policy_index_jobs"},
     )
     assert missing.database_ready() is False
+
+def test_production_rejects_injected_legacy_retriever():
+    from backend.app.rag.pgvector_store import PgVectorPolicyRetriever
+
+    settings = _settings(
+        environment="production",
+        database_url="postgresql+psycopg://user:password@localhost/resolveai",
+    )
+    settings.policy_retrieval = "semantic"
+    retriever = PgVectorPolicyRetriever(settings.database_url, Mock())
+    try:
+        with pytest.raises(ValueError, match="managed PostgreSQL policy retrieval"):
+            create_app(
+                settings=settings, policy_retriever=retriever,
+                commerce_repository=Mock(),
+            )
+    finally:
+        retriever.close()
+
+
+def test_production_catalog_does_not_expose_bundled_records(monkeypatch):
+    settings = _settings(
+        environment="production",
+        database_url="postgresql+psycopg://user:password@localhost/resolveai",
+    )
+    settings.policy_retrieval = "semantic"
+    local_engine = create_engine(
+        "sqlite+pysqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    monkeypatch.setattr(
+        "backend.app.services.in_memory.create_database_engine",
+        lambda _url: local_engine,
+    )
+
+    class AdminAuth:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def actor_for_session(self, token):
+            if token != "synthetic-admin-session":
+                return None
+            return ActorSummary(
+                actor_id="merchant_admin_001", display_name="Admin",
+                role="merchant_admin", customer_id=None,
+                permissions=["workspace:admin"],
+            )
+
+    monkeypatch.setattr("backend.app.api.app.AuthSessionStore", AdminAuth)
+    commerce = Mock()
+    commerce.database_ready.return_value = True
+    app = create_app(settings=settings, commerce_repository=commerce)
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer synthetic-admin-session"}
+    assert app.state.policy_retriever.managed_only
+    catalog = client.get("/api/v1/knowledge/policies", headers=headers)
+    assert catalog.status_code == 200
+    assert catalog.json()["policies"] == []
+    detail = client.get("/api/v1/knowledge/policies/delivery-policy", headers=headers)
+    assert detail.status_code == 404
+    assert client.get("/api/v1/knowledge/policies").status_code == 401
+    from backend.app.db.policies import PolicySection
+    app.state.service.policy_repository.create(
+        actor_id="merchant_admin_001", document_id="managed-only-test",
+        title="Managed test", visibility="public",
+        sections=[PolicySection("Scope", "Synthetic managed policy.")],
+    )
+    catalog = client.get("/api/v1/knowledge/policies", headers=headers)
+    assert catalog.status_code == 200
+    assert any(p["document_id"] == "managed-only-test" for p in catalog.json()["policies"])
+    assert client.get("/api/v1/knowledge/policies/managed-only-test", headers=headers).status_code == 200
+    app.state.policy_retriever.close()
+    local_engine.dispose()
