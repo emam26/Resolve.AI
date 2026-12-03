@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.pool import StaticPool
 
@@ -88,6 +88,39 @@ def test_production_login_uses_opaque_cookie_and_csrf_protection() -> None:
     allowed = client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": csrf})
     assert allowed.status_code == 204
     assert client.get("/api/v1/me").status_code == 401
+
+
+def test_knowledge_validation_uses_verified_cookie_or_bearer_identity() -> None:
+    settings = _settings()
+    accounts = json.loads(settings.production_auth_users_json.get_secret_value())
+    accounts[0].update(
+        actor_id="merchant_admin_001",
+        role="merchant_admin",
+        customer_id=None,
+        permissions=["workspace:read", "policy:write"],
+    )
+    settings.production_auth_users_json = SecretStr(json.dumps(accounts))
+    client = TestClient(create_app(settings=settings))
+    path = "/api/v1/knowledge/policies"
+
+    # A syntactically valid bearer is not proof of authentication.
+    for headers in ({}, {"Authorization": "Bearer unknown-session"}):
+        response = client.post(path, headers=headers, json={})
+        assert response.status_code == 401
+        assert response.json()["error"]["code"] == "unauthenticated"
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"username": "alice", "password": "correct horse battery staple"},
+    )
+    assert login.status_code == 200
+    assert login.json()["actor"]["role"] == "merchant_admin"
+    assert client.post(path, json={}).status_code == 403  # CSRF still enforced.
+    response = client.post(
+        path, headers={"X-CSRF-Token": login.json()["csrf_token"]}, json={}
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
 
 
 def test_configured_hosted_origin_allows_credentialed_preflight() -> None:

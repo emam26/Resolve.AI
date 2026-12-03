@@ -662,9 +662,10 @@ def create_app(
         # protected knowledge-management surface.  This preserves the API's
         # 401 contract even when an unauthenticated caller sends malformed
         # mutation input, without revealing policy details.
-        if path.startswith("/api/v1/knowledge/policies") and _bearer_token(
-            request.headers.get("Authorization")
-        ) is None:
+        if (
+            path.startswith("/api/v1/knowledge/policies")
+            and _actor_for_request(request) is None
+        ):
             return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
         if path.endswith("/auth/demo-login") and any(
             error.get("loc", ())[-1:] == ("demo_actor_id",) for error in errors

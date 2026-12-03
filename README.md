@@ -62,14 +62,14 @@ ResolveAI addresses that workflow with:
 The main supported path is:
 
 1. In local demo mode, a synthetic customer requests the allowlisted `customer_001` actor. In production mode, a provisioned account signs in through the server-issued HttpOnly session path. Both paths enforce server-side role and ownership; the demo path is never enabled for production.
-2. The customer opens a widget conversation, optionally associated with seeded order `order_1001`, and sends a message. The API runs the bounded investigation workflow: authorized order questions use typed order facts, while policy questions use the configured semantic retriever or the deterministic lexical fallback.
+2. The customer opens a widget conversation, optionally associated with seeded order `order_1001`, and sends a message. The API runs the bounded investigation workflow: authorized order questions use typed order facts, while policy questions use the configured semantic retriever or, in local lexical mode, the deterministic lexical baseline.
 3. A grounded response includes only published, audience-visible policy evidence. Irrelevant, unsupported, refund, and unavailable-tool cases return a safe handoff result without an invented answer. The customer can then request human support, moving the conversation from `AI_ACTIVE` to `HANDOFF_QUEUED`.
 4. A synthetic support agent signs in as `support_001`, claims the queued case, and replies as a human. The state becomes `HUMAN_ACTIVE`, which blocks autonomous replies.
 5. While the case is human-active, the support agent can prepare a synthetic refund review in the staff console, subject to the local eligibility rules and a 5,000-cent limit.
 6. A separate `refund_approver_001` actor can approve or reject the request. Approval produces `APPROVED_EXTERNAL_ACTION_REQUIRED`; it never moves money and never records `REFUNDED`.
 7. After the human work is complete, the support agent can resolve the conversation, moving it from `HUMAN_ACTIVE` to `RESOLVED`.
 
-The local widget route uses a deterministic classifier and controlled model boundary; it does not call a hosted LLM. Semantic retrieval is opt-in for a PostgreSQL database through `RESOLVEAI_POLICY_RETRIEVAL=semantic`. The sentence-transformers model is loaded from the local cache only. If that backend or local model is unavailable, the policy answer layer falls back to the lexical baseline and never presents that fallback as a semantic success.
+The local widget route uses a deterministic classifier and controlled model boundary; it does not call a hosted LLM. Semantic retrieval is opt-in for a PostgreSQL database through `RESOLVEAI_POLICY_RETRIEVAL=semantic`. The sentence-transformers model is loaded from the local cache only. If the configured semantic backend or local model is unavailable, the policy answer layer fails closed and requests handoff instead of falling back to the bundled corpus. Production requires managed PostgreSQL semantic retrieval.
 
 ## System architecture
 
@@ -97,7 +97,7 @@ flowchart LR
         Workflow --> Facts
         Workflow --> Evidence
         Evidence -->|configured PostgreSQL path| Semantic
-        Evidence -->|backend failure fallback| Lexical
+        Evidence -->|local lexical mode only| Lexical
     end
 
     API --> Workflow
@@ -112,7 +112,7 @@ flowchart LR
 | Frontend | React 19, TypeScript, Vite |
 | Backend | Python 3.11 in CI, FastAPI, Pydantic, Uvicorn |
 | Persistence | SQLAlchemy repositories; SQLite by default; PostgreSQL policy-embedding migration and pgvector query path |
-| Retrieval | Versioned in-code policy corpus, deterministic lexical baseline, sentence-transformers adapter, pgvector retriever with safe fallback |
+| Retrieval | Versioned in-code policy corpus, deterministic lexical baseline, sentence-transformers adapter, pgvector retriever with fail-closed handoff |
 | Workflow | LangGraph with injected model and typed business-facts boundaries |
 | Quality | pytest, HTTPX/FastAPI tests, TypeScript typecheck, Vite production build, GitHub Actions |
 
@@ -135,8 +135,8 @@ integration.
 From a fresh checkout:
 
 ```powershell
-git clone https://github.com/emam26/ResolveAI.git
-cd ResolveAI
+git clone https://github.com/emam26/Resolve.AI.git
+cd Resolve.AI
 
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -346,7 +346,7 @@ The frozen set contains the original five evaluation cases plus 10 customer-faci
 | PostgreSQL full-text (benchmark only) | 0.30 | 0.30 | 0.533 | 1.00 | 1.00 | 0.00 | 1.696 / 2.317 ms |
 | Semantic pgvector | 0.60 | 0.60 | 0.733 | 1.00 | 1.00 | 0.00 | 52.037 / 56.076 ms |
 
-On this small synthetic corpus, PostgreSQL full-text search adds no measured value beyond the existing methods and is substantially slower than the in-process lexical baseline. It is therefore retained as a benchmark implementation only; it is not added to the customer investigation path. The lexical baseline remains the strongest aggregate result on this labeled set, while semantic retrieval remains the configured path for the existing M7 workflow and its safe lexical fallback.
+On this small synthetic corpus, PostgreSQL full-text search adds no measured value beyond the existing methods and is substantially slower than the in-process lexical baseline. It is therefore retained as a benchmark implementation only; it is not added to the customer investigation path. The lexical baseline remains the strongest aggregate result on this labeled set, while semantic retrieval remains the managed retrieval path; a configured retriever failure now fails closed rather than falling back to the bundled corpus.
 
 ## Synthetic data and safety boundaries
 
