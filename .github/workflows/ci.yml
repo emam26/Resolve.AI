@@ -26,6 +26,8 @@ jobs:
           name: offline-ranking-comparison
           path: ranking-experiment.json
           retention-days: 14
+      - name: Offline-only candidate adapter smoke
+        run: python -m backend.app.ai.candidate_smoke
 
   frontend:
     runs-on: ubuntu-latest
