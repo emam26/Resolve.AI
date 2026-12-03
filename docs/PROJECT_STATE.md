@@ -2,7 +2,11 @@
 
 **Last verified by:** ResolveAI Lead (local source/tests/benchmark/browser/model-contract/Git/model runtime). **Date:** 2026-11-24. This file is an *index*, not evidence by itself. On opening the project, compare it with actual Git/source/test state; correct discrepancies. Do not mark work completed without inspecting and/or executing checks.
 
-## Current workspace (Lead-verified)
+## Current remote checkpoint — 2026-12-03
+
+Remote dev has Phase 03 integrated and Phase 04 gateway reliability changes under draft PR #8. Main remains the owner-released baseline. Earlier b3b73b0 CI failed on a bare adapter test double; d35f7e5 (rolling quotas), 79d685d (guarded recovery), 6b01f19 (validated FAQ reuse and monitoring) and ec71d40 (pooled async HTTP deadlines/disconnect handling and message identity) subsequently passed push CI. The latest PR head adds privacy-safe attempt logging and staged admin dashboard checks; verify the current head before merge. No hosted provider is activated; no local owner credentials or cloud environment were accessed. Read dev/04/LLM_CANDIDATE_QUALIFICATION.md and dev/TERRA.md. The historical milestones below describe prior verified work, not current production qualification.
+
+## Current workspace (historical local record)
 - Root guidance, product docs, prompt templates, local skills, design references, and the existing `scripts/notify.ps1` are present.
 - Git is initialized locally and the verified V1 work is published on the dedicated `codex/v1-local-complete` branch at `origin`; no additional Git worktree is used.
 - `j.py` was not present during these inspections; it was not recreated or removed.

@@ -32,3 +32,23 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+
+      # Temporary next-release verification: only the ephemeral CI checkout
+      # receives the dashboard patch. dev/main remain backend-only until the
+      # owner merges the backend PR and the lead applies the second release.
+      - name: Apply staged admin gateway dashboard
+        working-directory: .
+        run: |
+          git apply --check dev/04/implementations/03-admin-gateway-dashboard.patch
+          git apply dev/04/implementations/03-admin-gateway-dashboard.patch
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Mock-only admin gateway browser checks (demo)
+        run: npx playwright test --config=playwright.gateway.config.ts
+        env:
+          VITE_AUTH_MODE: demo
+      - name: Mock-only admin gateway browser checks (provisioned roles)
+        run: npx playwright test --config=playwright.gateway.config.ts
+        env:
+          VITE_AUTH_MODE: production

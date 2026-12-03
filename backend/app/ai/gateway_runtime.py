@@ -15,6 +15,8 @@ from threading import Event, RLock
 from time import monotonic
 from typing import Callable
 
+from backend.app.diagnostics import log_event
+
 
 @dataclass(frozen=True)
 class CachedPolicyAnswer:
@@ -163,6 +165,11 @@ class GatewayRuntime:
                 "usage_known": usage_known, "ordinal": ordinal,
                 "recovery_probe": recovery_probe,
             })
+        log_event(
+            "gateway_attempt", provider=provider, result=result,
+            elapsed_ms=elapsed, accounted_tokens=tokens, usage_known=usage_known,
+            ordinal=ordinal, recovery_probe=recovery_probe,
+        )
 
     def request(self, *, accepted: bool, attempts: int, cache: str, elapsed_ms: float) -> None:
         with self._lock:
