@@ -323,21 +323,22 @@ class InMemoryResolveService:
                 ),
             ),
         }
-        try:
-            self._repository.ensure_conversation(
-                "conv_foreign_001",
-                owner_customer_id="customer_002",
-                channel="widget",
-                state="AI_ACTIVE",
-                order_id="order_1002",
-                created_at=MESSAGE_TIMESTAMP,
-            )
-        except SQLAlchemyError:
-            # Do not turn a reachable-but-unmigrated managed database into a
-            # process-startup crash.  The readiness route will reject it until
-            # the expected schema and Alembic head are available.
-            if database_engine.dialect.name == "sqlite":
-                raise
+        if self._allow_demo_fixtures:
+            try:
+                self._repository.ensure_conversation(
+                    "conv_foreign_001",
+                    owner_customer_id="customer_002",
+                    channel="widget",
+                    state="AI_ACTIVE",
+                    order_id="order_1002",
+                    created_at=MESSAGE_TIMESTAMP,
+                )
+            except SQLAlchemyError:
+                # Do not turn a reachable-but-unmigrated managed database into a
+                # process-startup crash.  The readiness route will reject it until
+                # the expected schema and Alembic head are available.
+                if database_engine.dialect.name == "sqlite":
+                    raise
 
     @staticmethod
     def actor_summary(actor_id: str = DEMO_ACTOR_ID) -> ActorSummary:
