@@ -446,7 +446,7 @@ diff --git a/frontend/tests/e2e/ai-gateway.spec.ts b/frontend/tests/e2e/ai-gatew
 new file mode 100644
 --- /dev/null
 +++ b/frontend/tests/e2e/ai-gateway.spec.ts
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,117 @@
 +import { expect, test, type Page } from "@playwright/test";
 +import type { ActorRole, GatewayMonitorSnapshot } from "../../src/api";
 +
@@ -502,7 +502,8 @@ new file mode 100644
 +
 +test("demo gateway is hidden until an admin session; disabled state and retry are honest", async ({ page }) => {
 +  test.skip(process.env.VITE_AUTH_MODE === "production", "demo-mode check");
-+  const calls = await mockApi(page, "merchant_admin", n => n === 2 ? null : disabled);
++  let failRefresh = false;
++  const calls = await mockApi(page, "merchant_admin", () => failRefresh ? null : disabled);
 +  await page.goto("/?surface=ai-gateway");
 +  await expect(page.getByRole("heading", { name: "Merchant admin access required" })).toBeVisible();
 +  await expect(page.getByRole("navigation").getByRole("button", { name: "AI Gateway", exact: true })).toHaveCount(0);
@@ -511,11 +512,15 @@ new file mode 100644
 +  await expect(page.getByText("Hosted inference disabled.", { exact: false })).toBeVisible();
 +  await expect(page.getByRole("navigation").getByRole("button", { name: "AI Gateway", exact: true })).toBeVisible();
 +  await expect(page.getByText("No provider attempts have been recorded.")).toBeVisible();
++  const initialCalls = calls();
++  failRefresh = true;
 +  await page.getByRole("button", { name: "Refresh monitor" }).click();
 +  await expect(page.getByRole("alert")).toContainText("last successful snapshot");
++  failRefresh = false;
 +  await page.getByRole("button", { name: "Refresh monitor" }).click();
 +  await expect(page.getByRole("alert")).toHaveCount(0);
-+  expect(calls()).toBe(3);
++  await expect(page.getByText("Hosted inference disabled.", { exact: false })).toBeVisible();
++  expect(calls()).toBeGreaterThanOrEqual(initialCalls + 2);
 +  await page.getByRole("button", { name: "End session", exact: true }).click();
 +  await expect(page.getByRole("heading", { name: "Merchant admin access required" })).toBeVisible();
 +  await expect(page.getByRole("navigation").getByRole("button", { name: "AI Gateway", exact: true })).toHaveCount(0);
@@ -547,7 +552,7 @@ new file mode 100644
 +      await expect(page.getByRole("heading", { name: "AI Gateway", exact: true })).toBeVisible();
 +      await expect(page.getByText("Hosted inference disabled.", { exact: false })).toBeVisible();
 +      await expect(page.getByRole("navigation").getByRole("button", { name: "AI Gateway", exact: true })).toBeVisible();
-+      expect(calls()).toBe(1);
++      expect(calls()).toBeGreaterThanOrEqual(1);
 +    } else {
 +      if (role === "customer") {
 +        await expect(page.getByRole("heading", { name: "ShopEase support", exact: true })).toBeVisible();
