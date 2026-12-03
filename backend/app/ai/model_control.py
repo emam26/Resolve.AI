@@ -1302,6 +1302,7 @@ class RouteRequest:
     experiment_scope_key: str | None = None
     allowed_model_keys: frozenset[str] | None = None
     excluded_providers: frozenset[ProviderName] = frozenset()
+    provider_order: tuple[ProviderName, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1349,7 +1350,10 @@ class AdaptiveModelRouter:
             and model.health_cooldown_until is not None
             and model.health_cooldown_until > current
         }
+        priority = {provider: index for index, provider in enumerate(request.provider_order)}
         for model in models:
+            if priority and model.provider not in priority:
+                continue
             if request.allowed_model_keys is not None and model.model_key not in request.allowed_model_keys:
                 continue
             if model.provider in request.excluded_providers or model.provider in cooling_providers:
@@ -1421,7 +1425,14 @@ class AdaptiveModelRouter:
                 + (1 - model.failure_rate) * 0.05
             )
             candidates.append((score, model))
-        for score, model in sorted(candidates, key=lambda item: (-item[0], item[1].model_key)):
+        for score, model in sorted(
+            candidates,
+            key=lambda item: (
+                priority.get(item[1].provider, 0),
+                -item[0],
+                item[1].model_key,
+            ),
+        ):
             scope_keys = [model.quota_scope]
             if self._account_scope_prefix:
                 scope_keys.append(f"{self._account_scope_prefix}{model.provider}")

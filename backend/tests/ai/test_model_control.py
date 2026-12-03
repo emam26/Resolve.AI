@@ -677,3 +677,46 @@ def test_router_latency_score_has_material_effect_for_equally_qualified_models()
     assert decision.model_key == fast.model_key
     router.release_undispatched(decision)
     assert ledger.snapshot("account:gemini").requests_used == 0
+
+
+@pytest.mark.parametrize("value", ["groq,groq", "groq,unknown", "", "groq,"])
+def test_customer_provider_order_rejects_invalid_configuration(value) -> None:
+    with pytest.raises(ValueError, match="unique supported providers"):
+        ResolveAISettings(_env_file=None, customer_llm_provider_order=value)
+
+
+def test_customer_provider_order_defaults_and_normalizes() -> None:
+    assert ResolveAISettings(_env_file=None).customer_llm_provider_order == "groq,gemini,openrouter"
+    assert ResolveAISettings(
+        _env_file=None, customer_llm_provider_order=" Groq, GEMINI ,OpenRouter "
+    ).customer_llm_provider_order == "groq,gemini,openrouter"
+
+
+def test_preferred_providers_skip_unqualified_and_exhausted_capacity() -> None:
+    registry, ledger = ModelRegistry(), QuotaLedger()
+    groq = _descriptor("primary", provider="groq")
+    gemini = _descriptor("secondary", provider="gemini")
+    openrouter = _descriptor("backup", provider="openrouter")
+    cloudflare = _descriptor("not-in-order", provider="cloudflare")
+    models = (groq, gemini, openrouter, cloudflare)
+    registry.upsert_discovered(models)
+    # Higher-scoring backups must not displace an eligible primary.
+    for model, quality in zip(models, (0.90, 0.95, 0.99, 1.0)):
+        if model == gemini:
+            continue
+        registry.admit(model.model_key, model, _evidence(quality=quality))
+        registry.activate(model.model_key)
+    _configure_routing_scopes(ledger, models, request_limit=1)
+    router = AdaptiveModelRouter(registry, ledger, account_scope_prefix="account:")
+    request = RouteRequest(
+        estimated_tokens=20, provider_order=("groq", "gemini", "openrouter")
+    )
+    first = router.select(request)
+    assert first is not None and first.model_key == groq.model_key
+    router.report_success(first, actual_tokens=10, latency_ms=50)
+    second = router.select(request)
+    assert second is not None and second.model_key == openrouter.model_key
+    router.report_success(second, actual_tokens=10, latency_ms=50)
+    assert router.select(request) is None
+    assert ledger.snapshot("account:gemini").requests_used == 0
+    assert ledger.snapshot("account:cloudflare").requests_used == 0

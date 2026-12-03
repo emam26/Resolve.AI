@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
@@ -197,6 +197,10 @@ class ResolveAISettings(BaseSettings):
         gt=0,
         le=300,
         validation_alias="RESOLVEAI_PROVIDER_TIMEOUT_SECONDS",
+    )
+    customer_llm_provider_order: str = Field(
+        default="groq,gemini,openrouter",
+        validation_alias="RESOLVEAI_CUSTOMER_LLM_PROVIDER_ORDER",
     )
     customer_llm_budget_seconds: float = Field(
         default=4.0,
@@ -425,6 +429,18 @@ class ResolveAISettings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @field_validator("customer_llm_provider_order")
+    @classmethod
+    def _validate_customer_provider_order(cls, value: str) -> str:
+        providers = tuple(item.strip().casefold() for item in value.split(","))
+        if (
+            not providers
+            or any(provider not in get_args(ProviderName) for provider in providers)
+            or len(set(providers)) != len(providers)
+        ):
+            raise ValueError("customer provider order must contain unique supported providers")
+        return ",".join(providers)
 
     @field_validator("local_policy_timeout_seconds", mode="before")
     @classmethod

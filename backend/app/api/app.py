@@ -260,8 +260,9 @@ def _configured_external_policy_response_provider(
             adapters,
             estimated_tokens=settings.provider_max_output_tokens,
             deadline_ms=settings.provider_timeout_seconds * 1000,
-            max_attempts=2,
+            max_attempts=3,
             total_budget_seconds=settings.customer_llm_budget_seconds,
+            provider_order=tuple(settings.customer_llm_provider_order.split(",")),
         )
     except (QuotaUnavailable, SQLAlchemyError, OSError, ValueError):
         # Startup and local deterministic operation must not depend on a live

@@ -540,7 +540,10 @@ def json_text(value: Mapping[str, object]) -> str:
     return json.dumps(value, separators=(",", ":"))
 
 
-def _synthetic_failover_fixture(failure, *, qualify_backup=True, mode="customer", clock=None, elapsed=0):
+def _synthetic_failover_fixture(
+    failure, *, qualify_backup=True, mode="customer", clock=None, elapsed=0,
+    include_openrouter=False, gemini_failure=None,
+):
     """Use the real registry/ledger, with exclusively mocked HTTP."""
     registry, ledger = ModelRegistry(), QuotaLedger()
     models = [
@@ -557,14 +560,14 @@ def _synthetic_failover_fixture(failure, *, qualify_backup=True, mode="customer"
             ("groq", "primary"),
             ("groq", "same-account"),
             ("gemini", "alternate"),
-        ]
+        ] + ([("openrouter", "final-backup")] if include_openrouter else [])
     ]
     registry.upsert_discovered(models)
     for i, model in enumerate(models):
         if i != 2 or qualify_backup:
             registry.admit(
                 model.model_key, model,
-                QualificationEvidence(1, (0.99, 0.98, 0.93)[i], 1, 1, 0, 0, 50, "mock-failover"),
+                QualificationEvidence(1, (0.99, 0.98, 0.93, 1.0)[i], 1, 1, 0, 0, 50, "mock-failover"),
             )
             registry.activate(model.model_key)
         ledger.configure_scope(
@@ -572,7 +575,7 @@ def _synthetic_failover_fixture(failure, *, qualify_backup=True, mode="customer"
             token_limit=30_000, concurrency_limit=1,
             reset_at=datetime.now(timezone.utc) + timedelta(hours=1),
         )
-    for provider in ("groq", "gemini"):
+    for provider in (("groq", "gemini", "openrouter") if include_openrouter else ("groq", "gemini")):
         ledger.configure_scope(
             f"account:{provider}", provider=provider, request_limit=10,
             token_limit=30_000, concurrency_limit=1,
@@ -601,6 +604,8 @@ def _synthetic_failover_fixture(failure, *, qualify_backup=True, mode="customer"
     def gemini(request):
         calls.append("alternate")
         timeouts.append(request.extensions["timeout"]["read"])
+        if gemini_failure is not None:
+            return httpx.Response(gemini_failure, headers={"Retry-After": "90"}, json={}, request=request)
         return httpx.Response(
             200, request=request,
             json={
@@ -609,15 +614,31 @@ def _synthetic_failover_fixture(failure, *, qualify_backup=True, mode="customer"
             },
         )
 
-    clients = (_client(groq), _client(gemini))
-    configured = {
-        model.model_key: (
-            OpenAICompatiblePolicyAnswerProvider("groq", model.model_id, "synthetic-key", client=clients[0])
-            if model.provider == "groq" else
-            GeminiPolicyAnswerProvider(model.model_id, "synthetic-key", client=clients[1])
+    def openrouter(request):
+        calls.append("final-backup")
+        timeouts.append(request.extensions["timeout"]["read"])
+        return httpx.Response(
+            200, request=request,
+            json={"choices": [{"message": {"content": json.dumps(EXPECTED)}}],
+                  "usage": {"total_tokens": 19}},
         )
-        for model in models
-    }
+
+    clients = (_client(groq), _client(gemini))
+    if include_openrouter:
+        clients += (_client(openrouter),)
+    configured = {}
+    for model in models:
+        if model.provider == "groq":
+            adapter = OpenAICompatiblePolicyAnswerProvider(
+                "groq", model.model_id, "synthetic-key", client=clients[0]
+            )
+        elif model.provider == "gemini":
+            adapter = GeminiPolicyAnswerProvider(model.model_id, "synthetic-key", client=clients[1])
+        else:
+            adapter = OpenAICompatiblePolicyAnswerProvider(
+                "openrouter", model.model_id, "synthetic-key", client=clients[2]
+            )
+        configured[model.model_key] = adapter
     router = AdaptiveModelRouter(registry, ledger, account_scope_prefix="account:")
     scope = None
     if mode == "evaluation":
@@ -626,9 +647,11 @@ def _synthetic_failover_fixture(failure, *, qualify_backup=True, mode="customer"
             reset_at=datetime.now(timezone.utc) + timedelta(hours=1),
         )
     provider = RoutedPolicyAnswerProvider(
-        router, configured, max_attempts=2 if mode == "customer" else 1,
+        router, configured,
+        max_attempts=(3 if include_openrouter else 2) if mode == "customer" else 1,
         total_budget_seconds=4 if mode == "customer" else None,
         execution_mode=mode, experiment_scope_key=scope,
+        provider_order=("groq", "gemini", "openrouter") if include_openrouter else (),
     )
     return provider, registry, ledger, router, calls, timeouts, clients
 
@@ -762,3 +785,42 @@ def test_http_adapter_usage_is_isolated_across_worker_threads() -> None:
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             assert list(pool.map(run, ["first", "second"])) == [(17, 17), (37, 37)]
+
+
+def test_customer_tries_openrouter_after_two_fast_rate_limits() -> None:
+    provider, registry, ledger, _, calls, _, clients = _synthetic_failover_fixture(
+        429, include_openrouter=True, gemini_failure=429
+    )
+    try:
+        assert provider.generate(PROMPT) == EXPECTED
+        assert calls == ["primary", "alternate", "final-backup"]
+        assert provider.last_model_key == "openrouter:final-backup"
+        for name in ("groq", "gemini", "openrouter"):
+            account = ledger.snapshot(f"account:{name}")
+            assert account.requests_used == 1
+            assert account.in_flight == 0
+        assert registry.get("groq:primary").health_state == "RATE_LIMITED"
+        assert registry.get("gemini:alternate").health_state == "RATE_LIMITED"
+        assert provider.generate(PROMPT) == EXPECTED
+        assert calls == ["primary", "alternate", "final-backup", "final-backup"]
+    finally:
+        for client in clients:
+            client.close()
+
+
+def test_customer_skips_unqualified_gemini_and_uses_openrouter() -> None:
+    provider, _, ledger, _, calls, _, clients = _synthetic_failover_fixture(
+        429, qualify_backup=False, include_openrouter=True
+    )
+    try:
+        assert provider.generate(PROMPT) == EXPECTED
+        assert calls == ["primary", "final-backup"]
+        assert ledger.snapshot("account:gemini").requests_used == 0
+    finally:
+        for client in clients:
+            client.close()
+
+
+def test_three_provider_attempts_require_shared_budget() -> None:
+    with pytest.raises(ProviderConfigurationError, match="shared time budget"):
+        RoutedPolicyAnswerProvider(None, {}, max_attempts=3)

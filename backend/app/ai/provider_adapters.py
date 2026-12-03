@@ -827,9 +827,14 @@ class RoutedPolicyAnswerProvider:
         max_reserved_tokens: int = 8_192,
         max_attempts: int = 1,
         total_budget_seconds: float | None = None,
+        provider_order: tuple[ProviderName, ...] = (),
     ) -> None:
-        if not 1 <= max_attempts <= 2 or (execution_mode == "evaluation" and max_attempts != 1):
-            raise ProviderConfigurationError("only customer routing permits one alternate attempt")
+        if not 1 <= max_attempts <= 3 or (execution_mode == "evaluation" and max_attempts != 1):
+            raise ProviderConfigurationError("only customer routing permits an alternate attempt")
+        if max_attempts == 3 and total_budget_seconds is None:
+            raise ProviderConfigurationError("three attempts require a shared time budget")
+        if execution_mode == "evaluation" and provider_order:
+            raise ProviderConfigurationError("evaluation must not inherit customer provider priority")
         if total_budget_seconds is not None and (
             not math.isfinite(total_budget_seconds) or total_budget_seconds <= 0
         ):
@@ -849,7 +854,12 @@ class RoutedPolicyAnswerProvider:
         if execution_mode not in {"customer", "evaluation"}:
             raise ProviderConfigurationError("unknown provider execution mode")
         self._router = router
-        self._adapters = dict(adapters)
+        self._provider_order = tuple(provider_order)
+        self._adapters = {
+            key: adapter
+            for key, adapter in adapters.items()
+            if not self._provider_order or adapter.provider in self._provider_order
+        }
         self._task_category = task_category
         self._estimated_tokens = estimated_tokens
         self._deadline_ms = deadline_ms
@@ -910,8 +920,12 @@ class RoutedPolicyAnswerProvider:
         provider_count = len({adapter.provider for adapter in self._adapters.values()})
         for attempt in range(self._max_attempts):
             timeout = None if deadline is None else deadline - perf_counter()
-            if timeout is not None and attempt == 0 and self._max_attempts > 1 and provider_count > 1:
-                # Reserve some time for a possible alternate provider.
+            if (
+                timeout is not None
+                and attempt < self._max_attempts - 1
+                and provider_count - len(failed_providers) > 1
+            ):
+                # Leave room for another provider after a quick failure.
                 timeout = min(timeout, self._total_budget_seconds / 2)
             if timeout is not None and timeout <= 0.05:
                 break
@@ -929,6 +943,7 @@ class RoutedPolicyAnswerProvider:
                     experiment_scope_key=self._experiment_scope_key,
                     allowed_model_keys=frozenset(self._adapters),
                     excluded_providers=frozenset(failed_providers),
+                    provider_order=self._provider_order,
                 )
             )
             if decision is None:
