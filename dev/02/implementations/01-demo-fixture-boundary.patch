@@ -1,0 +1,64 @@
+diff --git a/backend/app/services/in_memory.py b/backend/app/services/in_memory.py
+--- a/backend/app/services/in_memory.py
++++ b/backend/app/services/in_memory.py
+@@ -323,21 +323,22 @@
+                 ),
+             ),
+         }
+-        try:
+-            self._repository.ensure_conversation(
+-                "conv_foreign_001",
+-                owner_customer_id="customer_002",
+-                channel="widget",
+-                state="AI_ACTIVE",
+-                order_id="order_1002",
+-                created_at=MESSAGE_TIMESTAMP,
+-            )
+-        except SQLAlchemyError:
+-            # Do not turn a reachable-but-unmigrated managed database into a
+-            # process-startup crash.  The readiness route will reject it until
+-            # the expected schema and Alembic head are available.
+-            if database_engine.dialect.name == "sqlite":
+-                raise
++        if self._allow_demo_fixtures:
++            try:
++                self._repository.ensure_conversation(
++                    "conv_foreign_001",
++                    owner_customer_id="customer_002",
++                    channel="widget",
++                    state="AI_ACTIVE",
++                    order_id="order_1002",
++                    created_at=MESSAGE_TIMESTAMP,
++                )
++            except SQLAlchemyError:
++                # Do not turn a reachable-but-unmigrated managed database into a
++                # process-startup crash.  The readiness route will reject it until
++                # the expected schema and Alembic head are available.
++                if database_engine.dialect.name == "sqlite":
++                    raise
+ 
+     @staticmethod
+     def actor_summary(actor_id: str = DEMO_ACTOR_ID) -> ActorSummary:
+diff --git a/backend/tests/backend/test_demo_fixture_boundary.py b/backend/tests/backend/test_demo_fixture_boundary.py
+new file mode 100644
+--- /dev/null
++++ b/backend/tests/backend/test_demo_fixture_boundary.py
+@@ -0,0 +1,18 @@
++"""Demo conversation seeding must be controlled by the fixture boundary."""
++
++import pytest
++
++from backend.app.services.in_memory import InMemoryResolveService
++
++
++@pytest.mark.parametrize("allow_demo_fixtures", [True, False])
++def test_foreign_demo_conversation_is_seeded_only_in_demo_mode(allow_demo_fixtures):
++    service = InMemoryResolveService(
++        "sqlite+pysqlite:///:memory:",
++        allow_demo_fixtures=allow_demo_fixtures,
++    )
++    actor = service.actor_summary().model_copy(
++        update={"actor_id": "customer_002", "customer_id": "customer_002"}
++    )
++    result = service.conversation_for_actor("conv_foreign_001", actor)
++    assert (result is not None) is allow_demo_fixtures
