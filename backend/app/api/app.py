@@ -278,7 +278,7 @@ def _configured_external_policy_response_provider(
         return RoutedPolicyAnswerProvider(
             AdaptiveModelRouter(
                 registry, quota, account_scope_prefix="account:",
-                require_rolling_account_limits=True,
+                require_rolling_account_limits=True, guarded_recovery=True,
             ),
             adapters,
             estimated_tokens=settings.provider_max_output_tokens,

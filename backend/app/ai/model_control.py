@@ -578,6 +578,7 @@ class RegisteredModel:
     failure_rate: float
     in_flight: int
     health_cooldown_until: datetime | None
+    recovery_probe_in_progress: bool = False
 
 
 def _runtime_metrics(value: str) -> dict[str, Any]:
@@ -729,6 +730,7 @@ class ModelRegistry:
         latency_ms: float | None = None,
         failure_kind: str | None = None,
         cooldown_seconds: float = 0,
+        preserve_cooldown: bool = False,
     ) -> None:
         now = datetime.now(timezone.utc)
         with self._lock, self._session_factory.begin() as session:
@@ -772,6 +774,9 @@ class ModelRegistry:
                 row.health_cooldown_until = until
             elif row.health_cooldown_until is not None and _utc(row.health_cooldown_until) > now:
                 pass
+            elif preserve_cooldown and row.health_state in {"RATE_LIMITED", "DEGRADED"}:
+                # A late normal completion is not a recovery probe.
+                pass
             elif success:
                 row.health_state = "HEALTHY"
                 row.health_cooldown_until = None
@@ -784,6 +789,114 @@ class ModelRegistry:
                 row.health_cooldown_until = now + timedelta(seconds=max(cooldown_seconds, 30))
             row.updated_at = now
 
+    def claim_recovery_probe(
+        self, model_key: str, reservation_id: str, now: datetime
+    ) -> tuple[bool, bool]:
+        """Atomically admit at most one recovery probe per provider account.
+
+        Return (allowed, is_probe). All account rows are locked in stable
+        order; a 429 on a sibling blocks the account. The marker is durable
+        and deliberately has no unsafe time-based expiry: after a process
+        crash an operator must reconcile while all gateway workers are stopped.
+        """
+        current = _utc(now)
+        with self._lock, self._session_factory.begin() as session:
+            target = session.get(ModelRegistryRow, model_key)
+            if target is None:
+                return False, False
+            rows = session.scalars(
+                select(ModelRegistryRow)
+                .where(ModelRegistryRow.provider == target.provider)
+                .order_by(ModelRegistryRow.model_key)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).all()
+            target = next((row for row in rows if row.model_key == model_key), None)
+            if target is None or (
+                target.lifecycle not in {"ACTIVE", "RATE_LIMITED", "DEGRADED"}
+                or not target.evaluation_version
+                or not target.available or target.deprecated
+                or target.free_eligible is not True or not target.privacy_eligible
+                or target.structured_output_supported is not True
+                or target.health_state not in {"HEALTHY", "RATE_LIMITED", "DEGRADED"}
+            ):
+                return False, False
+            if any(_runtime_metrics(row.runtime_json).get("recovery_probe") for row in rows):
+                return False, False
+            relevant = [
+                row for row in rows
+                if row.health_state == "RATE_LIMITED"
+                or (row.model_key == model_key and row.health_state == "DEGRADED")
+            ]
+            if any(
+                row.health_cooldown_until is None
+                or _utc(row.health_cooldown_until) > current
+                for row in relevant
+            ):
+                return False, False
+            if not relevant:
+                return True, False
+            metrics = _runtime_metrics(target.runtime_json)
+            metrics["recovery_probe"] = reservation_id
+            target.runtime_json = json.dumps(metrics, sort_keys=True)
+            return True, True
+
+    def finish_recovery_probe(
+        self, model_key: str, reservation_id: str, *, success: bool | None
+    ) -> None:
+        """Finish only the matching probe; preserve newer cooldowns.
+
+        None means no request was dispatched. A failed probe reopens the
+        relevant breaker even if a regular consecutive-failure threshold
+        was not reached. Qualification is never promoted by recovery.
+        """
+        current = datetime.now(timezone.utc)
+        with self._lock, self._session_factory.begin() as session:
+            target = session.get(ModelRegistryRow, model_key)
+            if target is None:
+                return
+            rows = session.scalars(
+                select(ModelRegistryRow)
+                .where(ModelRegistryRow.provider == target.provider)
+                .order_by(ModelRegistryRow.model_key)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).all()
+            target = next((row for row in rows if row.model_key == model_key), None)
+            if target is None:
+                return
+            metrics = _runtime_metrics(target.runtime_json)
+            if metrics.get("recovery_probe") != reservation_id:
+                return
+            metrics.pop("recovery_probe", None)
+            target.runtime_json = json.dumps(metrics, sort_keys=True)
+            if success is None:
+                return
+            for row in rows:
+                if row.lifecycle not in {"QUALIFIED", "ACTIVE", "DEGRADED", "RATE_LIMITED"}:
+                    continue
+                if row.model_key != model_key and row.health_state != "RATE_LIMITED":
+                    continue
+                existing = (
+                    _utc(row.health_cooldown_until) if row.health_cooldown_until is not None else None
+                )
+                if success:
+                    if row.health_state in {"DEGRADED", "RATE_LIMITED"} and (
+                        existing is not None and existing <= current
+                    ):
+                        row.health_state = "HEALTHY"
+                        if row.lifecycle in {"DEGRADED", "RATE_LIMITED"}:
+                            row.lifecycle = "ACTIVE"
+                        row.health_cooldown_until = None
+                else:
+                    until = current + timedelta(seconds=30)
+                    row.health_cooldown_until = max(until, existing) if existing else until
+                    if row.health_state != "RATE_LIMITED":
+                        row.health_state = "DEGRADED"
+                        if row.lifecycle == "ACTIVE":
+                            row.lifecycle = "DEGRADED"
+                row.updated_at = current
+
     def recover_due(self, now: datetime | None = None) -> int:
         current = _utc(now or datetime.now(timezone.utc))
         changed = 0
@@ -795,6 +908,8 @@ class ModelRegistry:
                 .with_for_update()
             ).all()
             for row in rows:
+                if _runtime_metrics(row.runtime_json).get("recovery_probe"):
+                    continue
                 if row.health_state in {"DEGRADED", "RATE_LIMITED"} and row.lifecycle in {
                     "QUALIFIED", "ACTIVE", "DEGRADED", "RATE_LIMITED"
                 }:
@@ -857,6 +972,7 @@ def _registered_model(row: ModelRegistryRow) -> RegisteredModel:
         health_cooldown_until=(
             _utc(row.health_cooldown_until) if row.health_cooldown_until is not None else None
         ),
+        recovery_probe_in_progress=bool(metrics.get("recovery_probe")),
     )
 
 
@@ -1369,6 +1485,7 @@ class RouteDecision:
     reservation: QuotaReservation
     score: float
     reasons: tuple[str, ...]
+    recovery_probe: bool = False
 
 
 class AdaptiveModelRouter:
@@ -1381,11 +1498,13 @@ class AdaptiveModelRouter:
         *,
         account_scope_prefix: str | None = None,
         require_rolling_account_limits: bool = False,
+        guarded_recovery: bool = False,
     ) -> None:
         self._registry = registry
         self._quota = quota_ledger
         self._account_scope_prefix = account_scope_prefix
         self._require_rolling_account_limits = require_rolling_account_limits
+        self._guarded_recovery = guarded_recovery
 
     def _scope_keys(self, model: RegisteredModel, request: RouteRequest) -> tuple[str, ...]:
         keys = [model.quota_scope]
@@ -1406,7 +1525,9 @@ class AdaptiveModelRouter:
         elif request.execution_mode != "customer":
             raise ModelNotRoutable("unknown execution mode")
         current = _utc(now or datetime.now(timezone.utc))
-        self._registry.recover_due(current)
+        guarded = self._guarded_recovery and request.execution_mode == "customer"
+        if not guarded:
+            self._registry.recover_due(current)
         candidates = []
         models = self._registry.list()
         # Provider account quotas may be shared across multiple models.
@@ -1418,6 +1539,8 @@ class AdaptiveModelRouter:
             and model.health_cooldown_until is not None
             and model.health_cooldown_until > current
         }
+        if guarded:
+            cooling_providers.update(model.provider for model in models if model.recovery_probe_in_progress)
         priority = {provider: index for index, provider in enumerate(request.provider_order)}
         for model in models:
             if priority and model.provider not in priority:
@@ -1427,7 +1550,14 @@ class AdaptiveModelRouter:
             if model.provider in request.excluded_providers or model.provider in cooling_providers:
                 continue
             allowed_lifecycles = {"ACTIVE"} if request.execution_mode == "customer" else {"QUALIFIED", "ACTIVE"}
-            if model.lifecycle not in allowed_lifecycles or model.health_state != "HEALTHY":
+            if guarded:
+                # Expired cooldown is eligible for one controlled probe, not
+                # automatic activation. QUALIFIED-only remains excluded.
+                allowed_lifecycles.update({"DEGRADED", "RATE_LIMITED"})
+                if not model.evaluation_version:
+                    continue
+            allowed_health = {"HEALTHY", "DEGRADED", "RATE_LIMITED"} if guarded else {"HEALTHY"}
+            if model.lifecycle not in allowed_lifecycles or model.health_state not in allowed_health:
                 continue
             if request.execution_mode == "evaluation" and not model.evaluation_version:
                 continue
@@ -1504,6 +1634,18 @@ class AdaptiveModelRouter:
                 )
             except (QuotaUnavailable, QuotaExceeded):
                 continue
+            is_probe = False
+            if guarded:
+                try:
+                    allowed, is_probe = self._registry.claim_recovery_probe(
+                        model.model_key, reservation.reservation_id, current
+                    )
+                except Exception:
+                    self._quota.release(reservation)
+                    raise
+                if not allowed:
+                    self._quota.release(reservation)
+                    continue
             return RouteDecision(
                 model_key=model.model_key,
                 provider=model.provider,
@@ -1511,11 +1653,16 @@ class AdaptiveModelRouter:
                 reservation=reservation,
                 score=round(score, 8),
                 reasons=("qualified", "privacy-eligible", "free-eligible", "quota-admitted"),
+                recovery_probe=is_probe,
             )
         return None
 
     def release_undispatched(self, decision: RouteDecision) -> None:
         """Release capacity when the dispatch budget expired before network I/O."""
+        if decision.recovery_probe:
+            self._registry.finish_recovery_probe(
+                decision.model_key, decision.reservation.reservation_id, success=None
+            )
         self._quota.release(decision.reservation)
 
     def report_success(
@@ -1532,7 +1679,14 @@ class AdaptiveModelRouter:
             else max(decision.reservation.estimated_tokens, actual_tokens)
         )
         self._quota.complete(decision.reservation, settled_tokens)
-        self._registry.update_runtime(decision.model_key, success=True, latency_ms=latency_ms)
+        self._registry.update_runtime(
+            decision.model_key, success=True, latency_ms=latency_ms,
+            preserve_cooldown=self._guarded_recovery,
+        )
+        if decision.recovery_probe:
+            self._registry.finish_recovery_probe(
+                decision.model_key, decision.reservation.reservation_id, success=True
+            )
 
     def report_failure(
         self,
@@ -1555,13 +1709,19 @@ class AdaptiveModelRouter:
             )
             self._quota.complete(decision.reservation, settled_tokens)
         else:
-            self._quota.release(decision.reservation)
+            self.release_undispatched(decision)
+            return
         self._registry.update_runtime(
             decision.model_key,
             success=False,
             failure_kind=failure_kind,
             cooldown_seconds=retry_after_seconds,
+            preserve_cooldown=self._guarded_recovery,
         )
+        if decision.recovery_probe:
+            self._registry.finish_recovery_probe(
+                decision.model_key, decision.reservation.reservation_id, success=False
+            )
 
 
 def _utc(value: datetime) -> datetime:

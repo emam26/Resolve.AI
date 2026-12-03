@@ -772,3 +772,63 @@ def test_rolling_scope_required_by_customer_router() -> None:
 def test_verified_provider_limits_reject_incomplete_or_invalid_values(limits) -> None:
     with pytest.raises(ValueError):
         ResolveAISettings(_env_file=None, customer_provider_limits_json=limits)
+
+
+def test_guarded_recovery_admits_one_probe_and_preserves_qualification() -> None:
+    registry, ledger = ModelRegistry(), QuotaLedger()
+    primary = _descriptor("primary", provider="groq")
+    sibling = _descriptor("sibling", provider="groq")
+    backup = _descriptor("backup", provider="gemini")
+    models = (primary, sibling, backup)
+    registry.upsert_discovered(models)
+    for model in models:
+        registry.admit(model.model_key, model, _evidence())
+        registry.activate(model.model_key)
+    _configure_routing_scopes(ledger, models, concurrency_limit=3)
+    router = AdaptiveModelRouter(
+        registry, ledger, account_scope_prefix="account:", guarded_recovery=True
+    )
+    registry.update_runtime(primary.model_key, success=False, failure_kind="rate_limited", cooldown_seconds=1)
+    current = datetime.now(timezone.utc)
+    request = RouteRequest(estimated_tokens=10, provider_order=("groq", "gemini"))
+    during = router.select(request, current)
+    assert during is not None and during.provider == "gemini"
+    router.release_undispatched(during)
+    later = current + timedelta(seconds=2)
+    probe = router.select(request, later)
+    assert probe is not None and probe.provider == "groq" and probe.recovery_probe
+    assert registry.get(probe.model_key).recovery_probe_in_progress
+    registry.update_runtime(primary.model_key, success=True, preserve_cooldown=True)
+    competing = router.select(request, later)
+    assert competing is not None and competing.provider == "gemini"
+    router.release_undispatched(competing)
+    router.release_undispatched(probe)
+    assert not registry.get(probe.model_key).recovery_probe_in_progress
+    retry = router.select(request, later)
+    assert retry is not None and retry.provider == "groq" and retry.recovery_probe
+    router.report_failure(retry, failure_kind="timeout")
+    after_failure = router.select(request, later)
+    assert after_failure is not None and after_failure.provider == "gemini"
+    router.release_undispatched(after_failure)
+
+
+def test_probe_success_does_not_promote_qualified_only_sibling() -> None:
+    registry, ledger = ModelRegistry(), QuotaLedger()
+    active = _descriptor("active", provider="groq")
+    qualified = _descriptor("qualified", provider="groq")
+    registry.upsert_discovered([active, qualified])
+    for model in (active, qualified):
+        registry.admit(model.model_key, model, _evidence())
+    registry.activate(active.model_key)
+    _configure_routing_scopes(ledger, (active, qualified))
+    registry.update_runtime(
+        qualified.model_key, success=False, failure_kind="rate_limited", cooldown_seconds=1
+    )
+    # The probe is claimed for the active model only; the evaluation-only
+    # sibling retains QUALIFIED lifecycle on a failed/abandoned probe.
+    router = AdaptiveModelRouter(registry, ledger, guarded_recovery=True)
+    request = RouteRequest(estimated_tokens=10)
+    probe = router.select(request, datetime.now(timezone.utc) + timedelta(seconds=2))
+    assert probe is not None and probe.model_key == active.model_key and probe.recovery_probe
+    router.release_undispatched(probe)
+    assert registry.get(qualified.model_key).lifecycle == "QUALIFIED"

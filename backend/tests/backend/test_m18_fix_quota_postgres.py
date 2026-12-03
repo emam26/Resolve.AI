@@ -54,7 +54,7 @@ def test_postgres_concurrent_reservations_do_not_oversubscribe_shared_budget(
     )
 
     def reserve_one() -> bool:
-        ledger = QuotaLedger(postgres_url)
+        ledger = QuotaLedger(postgres_url, reconcile_on_startup=False)
         try:
             reservation = ledger.reserve(scope, 10)
             ledger.complete(reservation, 10)
@@ -70,3 +70,24 @@ def test_postgres_concurrent_reservations_do_not_oversubscribe_shared_budget(
     assert snapshot.requests_used == 4
     assert snapshot.tokens_used == 40
     assert snapshot.in_flight == 0
+
+
+def test_postgres_shared_rolling_scopes_do_not_clear_live_reservations(postgres_url: str) -> None:
+    suffix = uuid4().hex
+    minute = f"rolling:account:groq:minute:{suffix}"
+    day = f"rolling:account:groq:day:{suffix}"
+    ledger = QuotaLedger(postgres_url, reconcile_on_startup=False)
+    now = datetime.now(timezone.utc)
+    for scope, seconds in ((minute, 60), (day, 86400)):
+        ledger.configure_scope(
+            scope, provider="groq", request_limit=2, token_limit=20,
+            concurrency_limit=1, window_seconds=seconds,
+            reset_at=now + timedelta(seconds=seconds),
+        )
+    pending = ledger.reserve_scopes((minute, day), 10, now)
+    second = QuotaLedger(postgres_url, reconcile_on_startup=False)
+    assert second.snapshot(minute, now).in_flight == 1
+    with pytest.raises(QuotaExceeded):
+        second.reserve_scopes((minute, day), 10, now + timedelta(seconds=61))
+    ledger.complete(pending, 10, now + timedelta(seconds=61))
+    assert second.snapshot(day, now + timedelta(seconds=61)).tokens_used == 10
