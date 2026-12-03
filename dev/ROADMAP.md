@@ -54,3 +54,19 @@ D01 CI for commit 1315ee574af3e495d581d0e9542134dd822227a1 completed successfull
 Hosted release gates: verify code/schema compatibility; owner rotates any exposed database credentials and updates private saved connections; confirm intended region and available resources; explicitly authorize isolated cloud tests; verify readiness, owned/foreign order lookup and managed published policy retrieval; inspect browser auth/CSRF on actual hosted origins. Runtime model cache and active managed index require separate evidence. Keep external inference disabled and deployment off.
 
 Actual account/project identifiers, database names, connection strings, credentials, and detailed incident records are intentionally excluded from this public repository. The owner retains those privately.
+
+## Phase 02 — approved local implementation run (hosting deferred)
+
+Active phase: [02/HANDOFF.md](02/HANDOFF.md). The previous handoff is archived in [01/HANDOFF.md](01/HANDOFF.md). D01 CI previously passed, but the new patches are not executed or accepted yet.
+
+| Milestone | Scope | Gate |
+|---|---|---|
+| D01B | Recover and reconcile actual local migrations and source | Exact coherent source chain, no cloud access |
+| D02 | Backend startup/authorization/policy safety and regression | Focused and full local tests |
+| D03 | Real customer-to-resolution frontend functionality, mobile and browser QA | Actual browser evidence, static checks |
+| D05 | Real deterministic retrieval playground | Lead patch, role/CSRF/evidence tests, working UI |
+| D06 | Reproducible offline evaluation report and UI; justified RAG improvement | Measured public synthetic cases, no provider calls |
+| D07 | Final integration/review/commits and phase results | Exact verification and blockers |
+| D04 | Hosting topology, backend/frontend deployment | Deferred by owner |
+
+The lead's implementation candidates are in [02/implementations/](02/implementations/). They are not applied to runtime source by this documentation commit. Terra may implement all authorized local milestones without per-task approval; if D01B is blocked, continue independent local work against the existing schema and clearly record the limitation. Remote publishing and production operations remain gated. Number future packages 03, 04, etc. only after phase 02 review.
