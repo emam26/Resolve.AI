@@ -86,11 +86,11 @@ Read [03/HANDOFF.md](03/HANDOFF.md). Lead patches are in [03/implementations/](0
 
 ## Phase 04 — evidence-driven quality and reliability (active)
 
-Phase 03 committed feature checkpoint 1afc8d3; GitHub push CI success (47091311662). Actual migration chain 20261124_10 -> 20261202_11 -> 20261202_12 and internal notes, operational activity, knowledge gaps, production managed-only retrieval, admin preview and validated synthetic evaluation report are now in the feature source. Terra reported 410 backend passed / 46 skipped, 31 local PG passed, 36 browser passed / 4 skipped, plus four mocked production-auth UI tests. Phase 03 report remains on the feature branch. Low lexical baseline unchanged; no release qualification.
+Phase 03 committed feature checkpoint 1afc8d3; GitHub push CI success (47091311662). Actual migration chain 20261124_10 -> 20261202_11 -> 20261202_12 and internal notes, operational activity, knowledge gaps, production managed-only retrieval, admin preview and validated synthetic evaluation report are now in the feature source. Terra reported 410 backend passed / 46 skipped, 31 local PG passed, 36 browser passed / 4 skipped, plus four mocked production-auth UI tests. Phase 03 report is now integrated in main and dev. Low lexical baseline unchanged; no release qualification.
 
 - P0: exact staff/assistant message identity after concurrent commits; real PG gap/revision/note/refund/handoff races and business-row restart, migrated data persistence; managed-version negative checks.
 - P1: reproducible lexical/BM25/FTS/cached MiniLM/pgvector/RRF comparison; raw ranking vs actual answer gate and condition-level evaluation; independent public development cases; only measured safe improvements.
 - P0: test harness inherited configuration safety, final regression and review. Unknown Docker volume untouched; local screenshots preserved.
 - Deferred: frontend/backend hosting, cloud managed-index verification, real external model qualification, full UI wiring for recovered operations APIs.
 
-See [04/HANDOFF.md](04/HANDOFF.md) and [04/implementations/](04/implementations/). Lead candidates are not yet applied/tested. No main/dev runtime integration or deployment approved.
+See [04/HANDOFF.md](04/HANDOFF.md) and [04/implementations/](04/implementations/). The two original Phase 04 patches are still implementation candidates. The provider settings fix at c7928f5 passed GitHub push and PR CI and is integrated into dev; broader local verification remains pending. Owner decision: direct development commits to dev, one dev-to-main milestone PR, owner-only release merge. No remote feature branches for routine work. No production deployment approved.
