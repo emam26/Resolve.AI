@@ -175,10 +175,13 @@ def _configured_commerce_repository(
     return CommerceRepository(commerce_database_url)
 
 
-def _configured_policy_response_provider() -> PolicyAnswerProvider | None:
-    """Select an explicitly configured local or qualified external provider."""
+def _configured_policy_response_provider(
+    settings: ResolveAISettings | None = None,
+) -> PolicyAnswerProvider | None:
+    """Select a provider using the application's validated settings."""
 
-    settings = get_settings()
+    if settings is None:
+        settings = get_settings()
     model_name = settings.local_policy_model.strip()
     if not model_name:
         return _configured_external_policy_response_provider(settings)
@@ -485,7 +488,7 @@ def create_app(
     configured_response_provider = (
         response_provider
         if response_provider is not None
-        else _configured_policy_response_provider()
+        else _configured_policy_response_provider(settings)
     )
     service = InMemoryResolveService(
         configured_database_url,

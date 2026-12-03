@@ -5,7 +5,7 @@ This public-safe folder contains the current engineering plan and local verifica
 ## Working agreement
 
 - Product owner: scope, priorities, visual acceptance, credentials, external spending and release approval.
-- Remote lead: repository analysis, architecture, implementation, code review, contracts, commits and PRs.
+- Remote lead: repository analysis, architecture, implementation, code review, contracts, commits and PRs. The owner has granted standing authorization (2026-12-03) for bounded development changes, development/feature branch creation and pushes, PRs, and verified merges into dev. This is not release, spending, cloud database, or destructive-operation approval.
 - Local Codex (Terra): run the exact committed code, local terminal/database/browser checks, evidence collection, and bounded assigned implementation work.
 
 Use the existing root AGENTS.md, docs/PRODUCT_CONTEXT.md, docs/CONTRACTS.md, docs/TEAM_WORKFLOW.md and docs/DECISIONS.md. Preserve the existing synthetic-only V1 boundaries; no new framework, real merchant integration, payment execution, or live provider calls.
@@ -13,10 +13,10 @@ Use the existing root AGENTS.md, docs/PRODUCT_CONTEXT.md, docs/CONTRACTS.md, doc
 ## Git workflow
 
 - main: stable reviewed code; owner-approved release/merge only.
-- dev: shared integration branch. Small reviewed lead changes may land here; use feature/<task> from dev for larger or independent work and PR back into dev.
+- dev: shared integration branch. Small reviewed lead changes may land here; use feature/<task> from dev for larger or independent work and PR back into dev. If main contains owner-approved changes not in dev, reconcile non-destructively before starting new work.
 - test: existing historical branch, leave unchanged.
 - Terra must check git status --short before switching branches. Never discard, reset, stash, or overwrite uncommitted work automatically. Use a separate worktree if the owner has unrelated changes.
-- Fetch and use the precise commit named in the handoff. Never force-push. Do not work in the same files concurrently. Use a new feature branch when a local fix is needed. Send the commit/diff and results to the lead for review. Remote pushes require explicit owner permission in the launch prompt and are limited to the assigned feature branch. Main is not changed without owner approval.
+- Fetch and use the precise commit named in the handoff. Never force-push. Do not work in the same files concurrently. Use a new feature branch when a local fix is needed. Send the commit/diff and results to the lead for review. Terra remote pushes require explicit owner permission in the launch prompt and are limited to the assigned feature branch; the remote lead's standing development authorization does not automatically extend to Terra. Main is not changed without owner approval.
 
 ## Source of truth
 

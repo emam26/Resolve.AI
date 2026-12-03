@@ -102,3 +102,58 @@ def test_local_model_provider_rejects_invalid_timeout_configuration(monkeypatch)
 
     with pytest.raises(ValueError, match="must be numeric"):
         _configured_policy_response_provider()
+
+
+def test_explicit_provider_settings_do_not_reload_global_configuration(monkeypatch) -> None:
+    import backend.app.api.app as app_module
+
+    settings = ResolveAISettings(
+        _env_file=None,
+        local_policy_model="synthetic-local-model",
+        local_policy_timeout_seconds=2.5,
+        external_inference_enabled=False,
+    )
+
+    def unexpected_settings_read():
+        pytest.fail("explicit provider settings must not reload global configuration")
+
+    monkeypatch.setattr(app_module, "get_settings", unexpected_settings_read)
+    provider = _configured_policy_response_provider(settings)
+    assert isinstance(provider, LocalTransformersPolicyAnswerProvider)
+    assert provider.model_name == "synthetic-local-model"
+    assert provider.timeout_seconds == 2.5
+
+
+def test_create_app_keeps_explicit_safe_provider_settings(monkeypatch) -> None:
+    import backend.app.api.app as app_module
+
+    settings = ResolveAISettings(
+        _env_file=None,
+        environment="local",
+        database_url="sqlite+pysqlite:///:memory:",
+        commerce_database_url=None,
+        cors_origins="http://127.0.0.1:5173",
+        demo_auth_enabled=True,
+        production_auth_enabled=False,
+        policy_retrieval="lexical",
+        local_policy_model="",
+        external_inference_enabled=False,
+        zero_cost_mode=True,
+        evaluation_enabled=False,
+        model_discovery_enabled=False,
+        provider_request_quota=0,
+        provider_token_quota=0,
+    )
+    # Pollution after explicit configuration is resolved must not cause
+    # application construction to load another settings object.
+    monkeypatch.setenv("RESOLVEAI_LOCAL_POLICY_MODEL", "unexpected-inherited-model")
+    monkeypatch.setenv("RESOLVEAI_DATABASE_URL", "postgresql://sentinel.invalid/never-connect")
+    monkeypatch.setenv("RESOLVEAI_EXTERNAL_INFERENCE_ENABLED", "true")
+
+    def unexpected_settings_read():
+        pytest.fail("create_app must not reload global provider settings")
+
+    monkeypatch.setattr(app_module, "get_settings", unexpected_settings_read)
+    app = app_module.create_app(settings=settings)
+
+    assert app.state.service._response_provider is None
