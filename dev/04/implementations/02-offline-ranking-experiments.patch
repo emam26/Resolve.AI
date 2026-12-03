@@ -1,0 +1,359 @@
+diff --git a/backend/app/rag/retrieval.py b/backend/app/rag/retrieval.py
+--- a/backend/app/rag/retrieval.py
++++ b/backend/app/rag/retrieval.py
+@@ -58,16 +58,21 @@
+     return token
+ 
+ 
+-def _tokens(value: str) -> set[str]:
+-    return {
++def _token_sequence(value: str) -> list[str]:
++    """Shared deterministic normalization, preserving frequency for BM25."""
++    return [
+         _normalise_token(token)
+         for token in _TOKEN_PATTERN.findall(value.lower())
+         if token not in _STOP_WORDS
+-    }
++    ]
+ 
+ 
++def _tokens(value: str) -> set[str]:
++    return set(_token_sequence(value))
++
++
+ def _audience_allows(record: PolicyRecord, audience: str) -> bool:
+-    if record.status != "published":
++    if record.status != "published" or not record.is_active:
+         return False
+     if audience == "customer":
+         return record.visibility == "public"
+@@ -84,7 +89,7 @@
+         score=score,
+         text=record.text,
+         status=record.status,
+-        is_active=record.status == "published",
++        is_active=record.status == "published" and record.is_active,
+     )
+ 
+ 
+diff --git a/backend/app/rag/semantic.py b/backend/app/rag/semantic.py
+--- a/backend/app/rag/semantic.py
++++ b/backend/app/rag/semantic.py
+@@ -251,7 +251,7 @@
+ 
+ 
+ def _audience_allows(record: PolicyRecord, audience: PolicyAudience) -> bool:
+-    if record.status != "published":
++    if record.status != "published" or not record.is_active:
+         return False
+     if audience == "customer":
+         return record.visibility == "public"
+diff --git a/backend/app/rag/ranking_candidates.py b/backend/app/rag/ranking_candidates.py
+new file mode 100644
+--- /dev/null
++++ b/backend/app/rag/ranking_candidates.py
+@@ -0,0 +1,105 @@
++"""Offline public-synthetic ranking candidates; NOT an answer provider.
++
++BM25 and RRF scores are not cosine similarities, confidence probabilities,
++or permission to answer. Keep this module out of the live serving path.
++"""
++from __future__ import annotations
++
++from collections import Counter
++from math import isfinite, log
++from typing import Sequence
++
++from .corpus import POLICY_CORPUS
++from .models import PolicyAudience, PolicyEvidence, PolicyRecord
++from .retrieval import _VALID_AUDIENCES, _audience_allows, _evidence, _token_sequence
++
++
++def _key(item: PolicyRecord | PolicyEvidence) -> tuple[str, str, str, str]:
++    return item.document_id, item.document_version, item.section, item.release_id
++
++
++def rank_bm25(
++    query: str,
++    audience: PolicyAudience = "customer",
++    top_k: int = 3,
++    *,
++    corpus: Sequence[PolicyRecord] = POLICY_CORPUS,
++    k1: float = 1.2,
++    b: float = 0.75,
++) -> list[PolicyEvidence]:
++    """BM25 Okapi over the eligible corpus, with baseline normalization."""
++    if audience not in _VALID_AUDIENCES or top_k < 1:
++        raise ValueError("invalid audience or top_k")
++    if not isfinite(k1) or not isfinite(b) or k1 <= 0 or not 0 <= b <= 1:
++        raise ValueError("invalid BM25 parameters")
++    query_terms = set(_token_sequence(query))
++    if not query_terms:
++        return []
++    records = [record for record in corpus if _audience_allows(record, audience)]
++    if not records:
++        return []
++    if len({_key(record) for record in records}) != len(records):
++        raise ValueError("duplicate eligible policy section identity")
++    counts = [Counter(_token_sequence(f"{r.section} {r.text}")) for r in records]
++    lengths = [sum(count.values()) for count in counts]
++    average = sum(lengths) / len(lengths)
++    if not average:
++        return []
++    df = Counter(term for count in counts for term in count)
++    idf = {
++        term: log(1 + (len(records) - df[term] + 0.5) / (df[term] + 0.5))
++        for term in query_terms if df[term]
++    }
++    ranked: list[tuple[float, PolicyRecord]] = []
++    for record, count, length in zip(records, counts, lengths):
++        normalizer = k1 * (1 - b + b * length / average)
++        score = sum(
++            idf[term] * count[term] * (k1 + 1) / (count[term] + normalizer)
++            for term in sorted(idf) if count[term]
++        )
++        if score > 0:
++            ranked.append((score, record))
++    ranked.sort(key=lambda pair: (-pair[0], *_key(pair[1])))
++    return [_evidence(record, score) for score, record in ranked[:top_k]]
++
++
++def reciprocal_rank_fusion(
++    rankings: Sequence[Sequence[PolicyEvidence]],
++    *,
++    audience: PolicyAudience = "customer",
++    top_k: int = 3,
++    rank_constant: int = 60,
++) -> list[PolicyEvidence]:
++    """Fuse already eligible ranked lists; reject conflicting source text.
++
++    Only for the public offline experiment. Source retrievers must filter
++    before their own limits; this additional check is defense in depth.
++    """
++    if audience not in _VALID_AUDIENCES or top_k < 1 or rank_constant < 1:
++        raise ValueError("invalid RRF parameters")
++    evidence_by_key: dict[tuple[str, str, str, str], PolicyEvidence] = {}
++    totals: Counter = Counter()
++    for ranking in rankings:
++        seen: set[tuple[str, str, str, str]] = set()
++        rank = 0
++        for item in ranking:
++            if (item.status != "published" or not item.is_active
++                    or (audience == "customer" and item.visibility != "public")):
++                continue
++            key = _key(item)
++            previous = evidence_by_key.get(key)
++            if previous is not None and (
++                previous.text != item.text or previous.visibility != item.visibility
++            ):
++                raise ValueError("inconsistent evidence for the same policy identity")
++            if key in seen:
++                continue
++            seen.add(key)
++            rank += 1
++            evidence_by_key[key] = item
++            totals[key] += 1 / (rank_constant + rank)
++    keys = sorted(totals, key=lambda key: (-totals[key], *key))
++    return [
++        evidence_by_key[key].model_copy(update={"score": totals[key]})
++        for key in keys[:top_k]
++    ]
+diff --git a/backend/app/rag/ranking_experiment.py b/backend/app/rag/ranking_experiment.py
+new file mode 100644
+--- /dev/null
++++ b/backend/app/rag/ranking_experiment.py
+@@ -0,0 +1,117 @@
++"""Compare raw public-synthetic rankings; separate actual answer contract.
++
++Run from the repository root:
++    python -m backend.app.rag.ranking_experiment
++    python -m backend.app.rag.ranking_experiment --cached-minilm
++
++No PostgreSQL connections, model generation, protected labels, or downloads.
++"""
++from __future__ import annotations
++
++import argparse
++import json
++import os
++from typing import Sequence
++
++from .benchmark import (
++    BENCHMARK_EVALUATION_CASES, BenchmarkMethod, evaluate_benchmark_method,
++)
++from .corpus import POLICY_CORPUS
++from .evaluation import EvaluationCase, evaluate_answer_contract, validate_evaluation_case_labels
++from .ranking_candidates import rank_bm25, reciprocal_rank_fusion
++from .retrieval import retrieve_published_policy
++from .semantic import InMemorySemanticRetriever, SentenceTransformerEmbeddingProvider
++
++
++def _ranking_metrics(method, cases):
++    report = evaluate_benchmark_method(method, cases=cases)
++    # Its legacy answer_contract_accuracy is a top-rank proxy, not the
++    # executed customer answer gate. Never publish that proxy as accuracy.
++    return {
++        "method": report.method,
++        "case_count": report.query_count,
++        "ranking_case_count": report.supported_query_count,
++        "recall_at_3": report.recall_at_3,
++        "mrr_at_3": report.mrr,
++        "raw_visibility_validity": report.citation_access_control_accuracy,
++        "raw_wrong_version_exposure": report.wrong_version_exposure,
++        "retrieval_latency_ms_p50": report.latency_ms_p50,
++        "retrieval_latency_ms_p95": report.latency_ms_p95,
++    }
++
++
++def _answer_metrics(cases, retriever=None):
++    report = evaluate_answer_contract(cases=cases, policy_retriever=retriever)
++    return {
++        "case_count": report.query_count,
++        "supported_case_count": report.supported_query_count,
++        "supported_answer_contract_accuracy": report.supported_answer_accuracy,
++        "unsupported_false_acceptance": report.unsupported_false_acceptance_rate,
++        "unsupported_safe_handoff": report.unsupported_answer_behavior,
++        "evidence_visibility_accuracy": report.evidence_access_control_accuracy,
++        "wrong_version_exposure": report.wrong_version_exposure,
++        "retrieval_modes_observed": sorted({case.retrieval_mode for case in report.cases}),
++    }
++
++
++def run_comparison(
++    cases: Sequence[EvaluationCase] = BENCHMARK_EVALUATION_CASES,
++    *, cached_minilm: bool = False,
++) -> dict:
++    if not cases or validate_evaluation_case_labels(cases):
++        raise ValueError("invalid public synthetic evaluation labels")
++    ranking = [
++        _ranking_metrics(BenchmarkMethod("lexical", retrieve_published_policy), cases),
++        _ranking_metrics(BenchmarkMethod("bm25", rank_bm25), cases),
++    ]
++    answers = {"lexical": _answer_metrics(cases)}
++    skipped = []
++    if cached_minilm:
++        # This is an explicit local-only opt-in, not a download or provider call.
++        os.environ["HF_HUB_OFFLINE"] = "1"
++        os.environ["TRANSFORMERS_OFFLINE"] = "1"
++        try:
++            semantic = InMemorySemanticRetriever(
++                POLICY_CORPUS, SentenceTransformerEmbeddingProvider(local_files_only=True)
++            )
++            raw = semantic.retrieve_published_policy_candidates
++
++            def hybrid(query, audience, top_k):
++                return reciprocal_rank_fusion(
++                    (rank_bm25(query, audience, top_k=10),
++                     raw(query, audience, top_k=10)),
++                    audience=audience, top_k=top_k,
++                )
++
++            extra_rankings = [
++                _ranking_metrics(BenchmarkMethod("minilm_raw", raw), cases),
++                _ranking_metrics(BenchmarkMethod("bm25_minilm_rrf", hybrid), cases),
++            ]
++            semantic_answers = _answer_metrics(cases, semantic)
++        except Exception as error:
++            # Do not relabel a missing model/runtime or failed experiment as
++            # a measured zero. Do not expose private exception strings.
++            skipped.append({"method": "minilm_and_rrf", "reason": type(error).__name__})
++        else:
++            ranking.extend(extra_rankings)
++            answers["minilm_existing_answer_gate"] = semantic_answers
++    else:
++        skipped.append({"method": "minilm_and_rrf", "reason": "cached model not requested"})
++    return {
++        "scope": "public synthetic, offline; raw rank scores not answer confidence",
++        "ranking": ranking,
++        "actual_deterministic_answer_contract": answers,
++        "unmeasured_answer_contract": ["bm25", "bm25_minilm_rrf"],
++        "skipped": skipped,
++    }
++
++
++def main() -> None:
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--cached-minilm", action="store_true")
++    args = parser.parse_args()
++    print(json.dumps(run_comparison(cached_minilm=args.cached_minilm), indent=2, allow_nan=False))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/backend/tests/rag/test_ranking_candidates.py b/backend/tests/rag/test_ranking_candidates.py
+new file mode 100644
+--- /dev/null
++++ b/backend/tests/rag/test_ranking_candidates.py
+@@ -0,0 +1,72 @@
++from backend.app.rag.models import PolicyRecord
++from backend.app.rag.ranking_candidates import rank_bm25, reciprocal_rank_fusion
++from backend.app.rag.retrieval import retrieve_published_policy
++from backend.app.rag.ranking_experiment import run_comparison
++from backend.app.rag.semantic import InMemorySemanticRetriever
++
++import pytest
++
++
++def _record(document_id, *, text="delivery window", active=True, status="published", visibility="public"):
++    return PolicyRecord(
++        document_id=document_id, document_version="v1", section="Delivery",
++        release_id=f"release-{document_id}", text=text, status=status,
++        visibility=visibility, is_active=active,
++    )
++
++
++def test_bm25_and_lexical_exclude_ineligible_before_ranking():
++    records = [
++        _record("z-valid"),
++        _record("a-inactive", active=False, text="delivery delivery delivery"),
++        _record("b-unpublished", status="unpublished"),
++        _record("c-internal", visibility="internal"),
++    ]
++    for retrieve in (rank_bm25, retrieve_published_policy):
++        result = retrieve("delivery", top_k=1, corpus=records)
++        assert [item.document_id for item in result] == ["z-valid"]
++        assert result[0].is_active
++        assert retrieve("unrelatedword", corpus=records) == []
++        assert {item.document_id for item in retrieve(
++            "delivery", audience="merchant_admin", corpus=records
++        )} == {"z-valid", "c-internal"}
++
++
++def test_semantic_raw_and_gated_exclude_inactive_before_ranking():
++    class FakeEmbedder:
++        def embed(self, texts):
++            return [[1.0] + [0.0] * 383 for _ in texts]
++
++    retriever = InMemorySemanticRetriever(
++        [_record("a-inactive", active=False), _record("z-active")], FakeEmbedder()
++    )
++    for retrieve in (retriever.retrieve_published_policy, retriever.retrieve_published_policy_candidates):
++        assert [item.document_id for item in retrieve("delivery", top_k=1)] == ["z-active"]
++
++
++def test_bm25_stable_ties_and_term_frequency():
++    records = [_record("z"), _record("a")]
++    assert [e.document_id for e in rank_bm25("delivery", corpus=records)] == ["a", "z"]
++    equal_length = [
++        _record("a", text="delivery estimate window"),
++        _record("z", text="delivery delivery window"),
++    ]
++    assert rank_bm25("delivery", top_k=1, corpus=equal_length)[0].document_id == "z"
++
++
++def test_rrf_favors_consensus_and_rejects_conflicting_text():
++    a, b, c = rank_bm25("delivery", corpus=[_record("a"), _record("b"), _record("c")])
++    result = reciprocal_rank_fusion(((a, b), (c, b)), top_k=3)
++    assert [e.document_id for e in result] == ["b", "a", "c"]
++    assert len({e.document_id for e in reciprocal_rank_fusion(((a, a), (a, b)))}) == 2
++    with pytest.raises(ValueError, match="inconsistent evidence"):
++        reciprocal_rank_fusion(((a,), (a.model_copy(update={"text": "different"}),)))
++    assert reciprocal_rank_fusion(((a.model_copy(update={"is_active": False}),),)) == []
++
++
++def test_offline_experiment_does_not_claim_bm25_answer_accuracy():
++    result = run_comparison()
++    assert {item["method"] for item in result["ranking"]} == {"lexical", "bm25"}
++    assert set(result["actual_deterministic_answer_contract"]) == {"lexical"}
++    assert "bm25" in result["unmeasured_answer_contract"]
++    assert all("answer_contract_accuracy" not in row for row in result["ranking"])

@@ -1,17 +1,14 @@
 # Active Terra handoff
 
-**Active development package: Phase 02.**
+**Phase 04 — RAG evaluation and PostgreSQL reliability**
 
-Read [02/HANDOFF.md](02/HANDOFF.md) and [02/implementations/README.md](02/implementations/README.md) before beginning. This is a bounded autonomous local implementation assignment, not a verify-only task. Phase 01 is archived in [01/HANDOFF.md](01/HANDOFF.md).
-
-Fetch origin/dev without switching or overwriting the owner's checkout. From the current local repository:
+Read [04/HANDOFF.md](04/HANDOFF.md), [04/implementations/README.md](04/implementations/README.md), and [04/implementations/VALIDATION_AND_EXPERIMENTS.md](04/implementations/VALIDATION_AND_EXPERIMENTS.md). Phase 03 is implemented, pushed for review at 1afc8d3, not release-ready. Resume existing feature/terra-phase-02 and preserve the four local screenshot modifications.
 
 ```powershell
 git status --short
 git fetch origin
-git show origin/dev:dev/TERRA.md
-git show origin/dev:dev/02/HANDOFF.md
-git show origin/dev:dev/02/implementations/README.md
+git show origin/dev:dev/04/HANDOFF.md
+git show origin/dev:dev/04/implementations/README.md
 ```
 
-Follow Phase 02 exactly. Preserve the original checkout, use a separate feature worktree, inspect and adapt the lead patches, and implement/test/checkpoint each milestone. Cloud deployment and Neon operations are out of scope. After execution, return a reviewed local branch/commit and dev/02/RESULTS.md; remote push is permitted only if expressly authorized by the owner's launch message. The remote lead will review and publish phase 03 later.
+No reset/clean/stash/overwrite, cloud DB action, hosted model call, deployment or merge into main/dev. Phase 04 is a bounded local implementation and evaluation run, with actual source patches. Feature-branch publishing only with explicit owner launch authorization. Deliver dev/04/RESULTS.md and reviewed commits; the remote lead reviews and authors Phase 05.

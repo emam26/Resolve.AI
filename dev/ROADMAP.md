@@ -70,3 +70,27 @@ Active phase: [02/HANDOFF.md](02/HANDOFF.md). The previous handoff is archived i
 | D04 | Hosting topology, backend/frontend deployment | Deferred by owner |
 
 The lead's implementation candidates are in [02/implementations/](02/implementations/). They are not applied to runtime source by this documentation commit. Terra may implement all authorized local milestones without per-task approval; if D01B is blocked, continue independent local work against the existing schema and clearly record the limitation. Remote publishing and production operations remain gated. Number future packages 03, 04, etc. only after phase 02 review.
+
+
+## Phase 03 — stabilization and completion (active)
+
+Phase 02 checkpoint: feature/terra-phase-02 at f148545; reviewed 1b8925e synthetic-conversation guard and report. GitHub push CI passed. Local report: 367 backend passed / 44 skipped (SQLite); browser 4/4 journey and full suite 32 passed / 1 failed / 4 skipped. Migration 11/12, service integration, preview, exporter, proxy changes remained uncommitted; remote lead cannot review their actual source yet. No PG/cloud verification. Public lexical benchmark: Recall@3 0.50, MRR 0.45, supported answer-contract accuracy 0.30, unsupported false acceptance 0 (checkpoint data, not qualified performance).
+
+- P0: preserve dirty feature worktree, checkpoint actual recovered source, finish migration/service consistency and disposable PG verification.
+- P0: managed evidence eligibility before ranking for regular/raw retrieval, exact text provenance, production managed-only catalog, preview security/functional tests.
+- P1: finish existing aggregate exporter and admin evaluation UI, honest measured RAG analysis; do not tune on protected labels or compromise safety.
+- P0: root-cause browser suite failure, final tests and complete integrated diff review; deliver phase 03 feature commits and results.
+
+Read [03/HANDOFF.md](03/HANDOFF.md). Lead patches are in [03/implementations/](03/implementations/) and are not applied/tested against the local unfinished tree. Hosting remains deferred. Do not create a replacement worktree or discard Phase 02 work. Main and release state remain unchanged.
+
+
+## Phase 04 — evidence-driven quality and reliability (active)
+
+Phase 03 committed feature checkpoint 1afc8d3; GitHub push CI success (47091311662). Actual migration chain 20261124_10 -> 20261202_11 -> 20261202_12 and internal notes, operational activity, knowledge gaps, production managed-only retrieval, admin preview and validated synthetic evaluation report are now in the feature source. Terra reported 410 backend passed / 46 skipped, 31 local PG passed, 36 browser passed / 4 skipped, plus four mocked production-auth UI tests. Phase 03 report remains on the feature branch. Low lexical baseline unchanged; no release qualification.
+
+- P0: exact staff/assistant message identity after concurrent commits; real PG gap/revision/note/refund/handoff races and business-row restart, migrated data persistence; managed-version negative checks.
+- P1: reproducible lexical/BM25/FTS/cached MiniLM/pgvector/RRF comparison; raw ranking vs actual answer gate and condition-level evaluation; independent public development cases; only measured safe improvements.
+- P0: test harness inherited configuration safety, final regression and review. Unknown Docker volume untouched; local screenshots preserved.
+- Deferred: frontend/backend hosting, cloud managed-index verification, real external model qualification, full UI wiring for recovered operations APIs.
+
+See [04/HANDOFF.md](04/HANDOFF.md) and [04/implementations/](04/implementations/). Lead candidates are not yet applied/tested. No main/dev runtime integration or deployment approved.
