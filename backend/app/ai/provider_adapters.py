@@ -9,22 +9,29 @@ provider response bodies.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import math
 from dataclasses import dataclass
 from threading import local
 from time import perf_counter
-from typing import Any, Collection, Literal, Mapping, Protocol
+from typing import Any, Collection, Literal, Mapping, Protocol, Sequence
 from urllib.parse import quote, urlsplit
 
 import httpx
 
 from backend.app.ai.generation import (
+    AuthorizedPolicyEvidence,
     GeneratedPolicyAnswer,
     PolicyAnswerPrompt,
     PromptExecutionScope,
+    validate_generated_answer,
 )
+from backend.app.ai.gateway_runtime import (
+    CachedPolicyAnswer, CacheUnavailable, GatewayRuntime, PublicPolicyCache,
+)
+from backend.app.diagnostics import current_correlation_id
 from backend.app.ai.model_control import (
     AdaptiveModelRouter,
     RateLimitMetadata,
@@ -828,6 +835,7 @@ class RoutedPolicyAnswerProvider:
         max_attempts: int = 1,
         total_budget_seconds: float | None = None,
         provider_order: tuple[ProviderName, ...] = (),
+        enable_public_cache: bool = False,
     ) -> None:
         if not 1 <= max_attempts <= 3 or (execution_mode == "evaluation" and max_attempts != 1):
             raise ProviderConfigurationError("only customer routing permits an alternate attempt")
@@ -870,6 +878,105 @@ class RoutedPolicyAnswerProvider:
         self._max_attempts = max_attempts
         self._total_budget_seconds = total_budget_seconds
         self._request_state = local()
+        self._runtime = GatewayRuntime()
+        self._public_cache = PublicPolicyCache() if enable_public_cache and execution_mode == "customer" else None
+
+    def monitoring_snapshot(self) -> dict:
+        return {
+            "cache_enabled": self._public_cache is not None,
+            "runtime": self._runtime.snapshot(),
+            "providers": self._router.monitoring_snapshot(
+                self._provider_order, frozenset(self._adapters)
+            ),
+        }
+
+    def _cache_key(
+        self, prompt: PolicyAnswerPrompt, authorized: Sequence[AuthorizedPolicyEvidence],
+        original_query: str, cache_allowed: bool,
+    ) -> str | None:
+        # Only reviewed synthetic public FAQ prompts, never arbitrary customer
+        # text, order data, private memory, internal policies or evaluations.
+        if (
+            self._public_cache is None or not cache_allowed or prompt.memory
+            or prompt.execution_scope != "customer" or original_query != prompt.query
+            or original_query.strip().casefold() not in {
+                "are delivery dates guaranteed?",
+                "what should i do if my shipment is delayed?",
+            }
+            or not authorized or any(
+                item.evidence.visibility != "public"
+                or item.evidence.status != "published" or not item.evidence.is_active
+                for item in authorized
+            )
+        ):
+            return None
+        material = {
+            "schema": "public-faq-v1", "query": original_query,
+            "system": prompt.system_instruction,
+            "provider_order": self._provider_order,
+            "max_output": self._estimated_tokens,
+            "evidence": [
+                {
+                    "id": item.citation_id, "document": item.evidence.document_id,
+                    "version": item.evidence.document_version, "release": item.evidence.release_id,
+                    "section": item.evidence.section, "text": item.evidence.text,
+                    "template": item.answer_text,
+                }
+                for item in authorized
+            ],
+        }
+        return hashlib.sha256(json.dumps(material, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    def generate_grounded(
+        self, prompt: PolicyAnswerPrompt, authorized: Sequence[AuthorizedPolicyEvidence],
+        *, original_query: str, cache_allowed: bool,
+    ) -> GeneratedPolicyAnswer:
+        """Cache only validated answers; re-check evidence on all return paths."""
+        started = perf_counter()
+        self._request_state.attempts = 0
+        self.last_usage = None
+        self.last_model_key = None
+        cache_status = "bypass"
+        accepted = False
+        try:
+            key = self._cache_key(prompt, authorized, original_query, cache_allowed)
+            if key is None:
+                validated = validate_generated_answer(self.generate(prompt), authorized)
+            else:
+                cache_status = "miss"
+
+                def current(entry: CachedPolicyAnswer) -> bool:
+                    return (
+                        entry.model_key in self._adapters
+                        and self._router.cache_qualification_version(
+                            entry.model_key, self._task_category
+                        ) == entry.qualification_version
+                    )
+
+                def compute() -> CachedPolicyAnswer:
+                    result = validate_generated_answer(self.generate(prompt), authorized)
+                    model_key = self.last_model_key
+                    version = self._router.cache_qualification_version(
+                        model_key, self._task_category
+                    ) if model_key else None
+                    if not model_key or not version:
+                        raise CacheUnavailable("public-policy model provenance unavailable")
+                    return CachedPolicyAnswer(result.model_dump_json(), model_key, version)
+
+                entry, cache_status = self._public_cache.resolve(
+                    key, compute=compute, is_current=current,
+                    wait_seconds=self._total_budget_seconds or 4.0,
+                )
+                self.last_model_key = entry.model_key
+                validated = validate_generated_answer(json.loads(entry.payload_json), authorized)
+            accepted = True
+            return validated
+        finally:
+            if self._execution_mode == "customer":
+                self._runtime.request(
+                    accepted=accepted, attempts=getattr(self._request_state, "attempts", 0),
+                    cache=cache_status, elapsed_ms=(perf_counter() - started) * 1000,
+                )
 
     @property
     def last_usage(self) -> ProviderUsage | None:
@@ -897,6 +1004,7 @@ class RoutedPolicyAnswerProvider:
             raise ProviderRequestError("router", "execution_scope_mismatch")
         self.last_usage = None
         self.last_model_key = None
+        self._request_state.attempts = 0
         started = perf_counter()
         deadline = started + self._total_budget_seconds if self._total_budget_seconds is not None else None
         # Reserve enough for the largest configured wire format before the
@@ -953,9 +1061,13 @@ class RoutedPolicyAnswerProvider:
                 if timeout <= 0.05:
                     self._router.release_undispatched(decision)
                     break
+            attempt_started = perf_counter()
+            self._request_state.dispatched = False
+            result_kind = "ok"
             try:
                 return self._generate_attempt(prompt, decision, timeout_seconds=timeout)
             except ProviderRequestError as error:
+                result_kind = error.kind
                 # Settle each dispatched attempt before reserving another.
                 # Never retry malformed output, authorization errors or
                 # unknown internal exceptions.
@@ -968,6 +1080,21 @@ class RoutedPolicyAnswerProvider:
                     raise
                 failed_providers.add(decision.provider)
                 last_error = error
+            except Exception:
+                result_kind = "provider"
+                raise
+            finally:
+                if self._execution_mode == "customer" and self._request_state.dispatched:
+                    usage = self.last_usage
+                    known = isinstance(usage, ProviderUsage) and not usage.usage_unknown
+                    self._runtime.attempt(
+                        provider=decision.provider, result=result_kind,
+                        elapsed_ms=(perf_counter() - attempt_started) * 1000,
+                        accounted_tokens=usage.accounted_tokens if known else decision.reservation.estimated_tokens,
+                        usage_known=known, ordinal=self._request_state.attempts,
+                        recovery_probe=decision.recovery_probe,
+                        correlation_id=current_correlation_id(),
+                    )
         if last_error is not None:
             raise last_error
         raise ProviderRequestError("router", "no_qualified_capacity")
@@ -985,6 +1112,8 @@ class RoutedPolicyAnswerProvider:
         if timeout_seconds is not None and not isinstance(adapter, _HTTPProvider):
             self._router.release_undispatched(decision)
             raise ProviderRequestError(decision.provider, "adapter_timeout_unsupported")
+        self._request_state.dispatched = True
+        self._request_state.attempts += 1
         try:
             if timeout_seconds is not None:
                 output = adapter.generate_with_timeout(prompt, timeout_seconds)

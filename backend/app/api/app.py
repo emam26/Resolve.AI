@@ -221,6 +221,8 @@ def _configured_external_policy_response_provider(
         models = tuple(
             model for model in registry.list()
             if model.provider in provider_order and model.provider in verified_limits
+            # Do not use an open-ended upstream router or unverified paid route.
+            and (model.provider != "openrouter" or model.model_id.endswith(":free"))
         )
         if not models:
             return None
@@ -286,6 +288,10 @@ def _configured_external_policy_response_provider(
             max_attempts=3,
             total_budget_seconds=settings.customer_llm_budget_seconds,
             provider_order=provider_order,
+            enable_public_cache=(
+                settings.customer_llm_public_cache_enabled
+                and settings.environment.casefold() in {"local", "development", "test"}
+            ),
         )
     except (QuotaUnavailable, SQLAlchemyError, OSError, ValueError):
         # Startup and local deterministic operation must not depend on a live
@@ -914,6 +920,51 @@ def create_app(
             needs_handoff=False, retrieval_mode=result.retrieval_mode,
             citation_ids=result.citation_ids,
         )
+
+    @router.get("/workspace/ai-gateway")
+    async def gateway_monitor(authorization: str | None = Header(default=None)):
+        actor = current_actor(authorization)
+        if actor is None:
+            return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+        if actor.role != "merchant_admin":
+            return _error(403, "forbidden", "AI gateway monitoring requires a merchant administrator.")
+        order = settings.customer_llm_provider_order.split(",")
+        limits = settings.customer_provider_limits()
+        snapshot = None
+        if isinstance(configured_response_provider, RoutedPolicyAnswerProvider):
+            try:
+                snapshot = configured_response_provider.monitoring_snapshot()
+            except (QuotaUnavailable, SQLAlchemyError, OSError, ValueError):
+                return _error(503, "gateway_monitor_unavailable", "Gateway monitoring is unavailable.")
+        enabled = (
+            settings.external_inference_enabled and not settings.zero_cost_mode
+            and not settings.evaluation_enabled
+        )
+        providers = []
+        for index, provider in enumerate(order):
+            credential_present = (
+                bool(settings.cloudflare_account_id and settings.cloudflare_api_token)
+                if provider == "cloudflare" else bool(getattr(settings, f"{provider}_api_key"))
+            )
+            detail = snapshot["providers"].get(provider, {}) if snapshot else {}
+            providers.append({
+                "provider": provider, "priority": index + 1,
+                "enabled_in_config": bool(getattr(settings, f"{provider}_enabled")),
+                "credential_present": credential_present,
+                "verified_limits_configured": provider in limits,
+                "breaker": detail.get("breaker", "unverified"),
+                "models": detail.get("models", []),
+                "windows": detail.get("windows", {"minute": None, "day": None}),
+            })
+        return {
+            "status": "configured" if snapshot else ("unavailable" if enabled else "disabled"),
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "dispatch_budget_seconds": settings.customer_llm_budget_seconds,
+            "max_attempts": 3,
+            "cache_enabled": snapshot["cache_enabled"] if snapshot else False,
+            "runtime": snapshot["runtime"] if snapshot else None,
+            "providers": providers,
+        }
 
     @router.get("/knowledge/evaluation-report")
     async def evaluation_report(authorization: str | None = Header(default=None)):

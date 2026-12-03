@@ -206,6 +206,10 @@ class ResolveAISettings(BaseSettings):
         default="groq,gemini,openrouter",
         validation_alias="RESOLVEAI_CUSTOMER_LLM_PROVIDER_ORDER",
     )
+    customer_llm_public_cache_enabled: bool = Field(
+        default=True,
+        validation_alias="RESOLVEAI_CUSTOMER_LLM_PUBLIC_CACHE_ENABLED",
+    )
     customer_llm_budget_seconds: float = Field(
         default=4.0,
         ge=0.5,

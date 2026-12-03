@@ -62,3 +62,25 @@ def test_missing_csrf_cookie_and_header_do_not_pass():
     client.cookies.delete("resolveai_csrf")
     assert client.post("/api/v1/auth/logout").status_code == 403
     assert client.get("/api/v1/me").status_code == 200
+
+
+def test_gateway_monitor_requires_admin_and_does_not_expose_credentials():
+    settings = ResolveAISettings(
+        _env_file=None, groq_api_key="never-return-this-synthetic-key",
+        external_inference_enabled=False, zero_cost_mode=True,
+    )
+    client = TestClient(create_app(database_url="sqlite+pysqlite:///:memory:", settings=settings))
+    path = "/api/v1/workspace/ai-gateway"
+    assert client.get(path).status_code == 401
+    for actor in ("customer_001", "support_001", "refund_approver_001"):
+        assert client.get(path, headers=login(client, actor)).status_code == 403
+    response = client.get(path, headers=login(client, "merchant_admin_001"))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "disabled"
+    assert body["runtime"] is None
+    assert [row["provider"] for row in body["providers"]] == ["groq", "gemini", "openrouter"]
+    assert body["providers"][0]["credential_present"] is True
+    assert body["providers"][0]["breaker"] == "unverified"
+    assert body["providers"][0]["windows"]["minute"] is None
+    assert "never-return-this-synthetic-key" not in response.text

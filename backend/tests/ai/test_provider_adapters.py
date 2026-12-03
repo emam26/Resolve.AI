@@ -824,3 +824,67 @@ def test_customer_skips_unqualified_gemini_and_uses_openrouter() -> None:
 def test_three_provider_attempts_require_shared_budget() -> None:
     with pytest.raises(ProviderConfigurationError, match="shared time budget"):
         RoutedPolicyAnswerProvider(None, {}, max_attempts=3)
+
+
+def test_grounded_public_cache_reuses_only_current_eligible_faq() -> None:
+    registry, ledger = ModelRegistry(), QuotaLedger()
+    model = ModelDescriptor(
+        provider="groq", model_id="cache-model",
+        capabilities=frozenset({"structured_outputs", "text"}),
+        structured_output_supported=True, free_eligible=True, privacy_eligible=True,
+        quota_scope="groq:cache-model",
+    )
+    registry.upsert_discovered([model])
+    registry.admit(
+        model.model_key, model, QualificationEvidence(1, 0.95, 1, 1, 0, 0, 50, "cache-v1")
+    )
+    registry.activate(model.model_key)
+    ledger.configure_scope(
+        model.quota_scope, provider="groq", request_limit=10, token_limit=30000,
+        concurrency_limit=1, reset_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+    question = "What should I do if my shipment is delayed?"
+    evidence = EVIDENCE.model_copy(update={"is_active": True})
+    authorized = [AuthorizedPolicyEvidence(
+        citation_id="evidence-1", evidence=evidence, answer_text=EXPECTED["answer"]
+    )]
+    prompt = PROMPT.model_copy(update={"query": question, "evidence": authorized})
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, request=request, json={
+            "choices": [{"message": {"content": json.dumps(EXPECTED)}}],
+            "usage": {"total_tokens": 12},
+        })
+
+    with _client(handler) as client:
+        adapter = OpenAICompatiblePolicyAnswerProvider("groq", model.model_id, "synthetic-key", client=client)
+        provider = RoutedPolicyAnswerProvider(
+            AdaptiveModelRouter(registry, ledger),
+            {model.model_key: adapter}, enable_public_cache=True,
+        )
+        for _ in range(2):
+            assert provider.generate_grounded(
+                prompt, authorized, original_query=question, cache_allowed=True
+            ).model_dump() == EXPECTED
+        assert len(calls) == 1
+        changed = [authorized[0].model_copy(update={
+            "evidence": evidence.model_copy(update={"document_version": "v2", "release_id": "release-2"})
+        })]
+        assert provider.generate_grounded(
+            prompt.model_copy(update={"evidence": changed}), changed,
+            original_query=question, cache_allowed=True,
+        ).model_dump() == EXPECTED
+        assert len(calls) == 2
+        provider.generate_grounded(prompt, authorized, original_query=question, cache_allowed=False)
+        assert len(calls) == 3
+        metrics = provider.monitoring_snapshot()["runtime"]
+        assert metrics["attempts"] == 3
+        assert metrics["requests"] == 4
+        assert metrics["cache_hit"] == 1
+        assert metrics["cache_miss"] == 2
+        assert metrics["cache_bypass"] == 1
+        assert metrics["accounted_tokens"] == 36
+        assert "synthetic-key" not in json.dumps(metrics)
+        assert question not in json.dumps(metrics)

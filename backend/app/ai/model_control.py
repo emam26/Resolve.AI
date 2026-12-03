@@ -1506,6 +1506,71 @@ class AdaptiveModelRouter:
         self._require_rolling_account_limits = require_rolling_account_limits
         self._guarded_recovery = guarded_recovery
 
+    def cache_qualification_version(self, model_key: str, task_category: str) -> str | None:
+        model = self._registry.get(model_key)
+        if model is None or (
+            model.lifecycle not in {"ACTIVE", "DEGRADED", "RATE_LIMITED"}
+            or not model.available or model.deprecated
+            or model.free_eligible is not True or not model.privacy_eligible
+            or model.structured_output_supported is not True
+            or task_category not in model.approved_task_categories
+        ):
+            return None
+        return model.evaluation_version
+
+    def monitoring_snapshot(
+        self, providers: Sequence[ProviderName], configured_model_keys: frozenset[str]
+    ) -> dict[str, dict]:
+        """Read registry and account windows without discovery or mutations."""
+        models = self._registry.list()
+        now = datetime.now(timezone.utc)
+        result = {}
+        for provider in providers:
+            matching = [
+                model for model in models
+                if model.provider == provider and model.model_key in configured_model_keys
+            ]
+            account_models = [model for model in models if model.provider == provider]
+            windows = {}
+            for label, scope in zip(("minute", "day"), self._quota.rolling_account_scopes(provider)):
+                try:
+                    window = self._quota.snapshot(scope, now)
+                    windows[label] = asdict(window)
+                    windows[label]["reset_at"] = window.reset_at.isoformat()
+                except QuotaUnavailable:
+                    windows[label] = None
+            if any(model.recovery_probe_in_progress for model in account_models):
+                breaker = "half_open"
+            elif any(
+                model.health_state == "RATE_LIMITED"
+                and model.health_cooldown_until is not None
+                and model.health_cooldown_until > now
+                for model in account_models
+            ):
+                breaker = "open"
+            elif any(model.health_state == "HEALTHY" and model.lifecycle == "ACTIVE" for model in matching):
+                breaker = "closed"
+            elif any(
+                model.health_state in {"RATE_LIMITED", "DEGRADED"} for model in matching
+            ):
+                breaker = "open_or_awaiting_probe"
+            else:
+                breaker = "unverified"
+            result[provider] = {
+                "breaker": breaker,
+                "models": [{
+                    "model_id": model.model_id,
+                    "lifecycle": model.lifecycle,
+                    "health": model.health_state,
+                    "free_eligible": model.free_eligible,
+                    "privacy_eligible": model.privacy_eligible,
+                    "evaluation_version": model.evaluation_version,
+                    "cooldown_until": model.health_cooldown_until.isoformat() if model.health_cooldown_until else None,
+                } for model in matching[:20]],
+                "windows": windows,
+            }
+        return result
+
     def _scope_keys(self, model: RegisteredModel, request: RouteRequest) -> tuple[str, ...]:
         keys = [model.quota_scope]
         if self._account_scope_prefix:
