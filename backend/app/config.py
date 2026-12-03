@@ -198,6 +198,12 @@ class ResolveAISettings(BaseSettings):
         le=300,
         validation_alias="RESOLVEAI_PROVIDER_TIMEOUT_SECONDS",
     )
+    customer_llm_budget_seconds: float = Field(
+        default=4.0,
+        ge=0.5,
+        le=15.0,
+        validation_alias="RESOLVEAI_CUSTOMER_LLM_BUDGET_SECONDS",
+    )
     provider_max_concurrency: int = Field(
         default=1,
         ge=1,

@@ -14,6 +14,7 @@ import threading
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Literal, Mapping, Sequence
 
 import httpx
@@ -115,9 +116,16 @@ def parse_rate_limit_headers(headers: Mapping[str, str], *, now: datetime | None
     raw_retry = lowered.get("retry-after")
     if raw_retry is not None:
         try:
-            retry_after = max(0.0, float(raw_retry))
+            seconds = float(raw_retry)
+            retry_after = max(0.0, seconds) if math.isfinite(seconds) else None
         except ValueError:
-            retry_after = None
+            try:
+                retry_at = _utc(parsedate_to_datetime(raw_retry))
+                retry_after = max(
+                    0.0, (retry_at - _utc(now or datetime.now(timezone.utc))).total_seconds()
+                )
+            except (TypeError, ValueError, OverflowError):
+                retry_after = None
     reset_at: datetime | None = None
     raw_reset = lowered.get("x-ratelimit-reset") or lowered.get("x-rate-limit-reset")
     if raw_reset is not None:
@@ -724,7 +732,7 @@ class ModelRegistry:
     ) -> None:
         now = datetime.now(timezone.utc)
         with self._lock, self._session_factory.begin() as session:
-            row = session.get(ModelRegistryRow, model_key)
+            row = session.get(ModelRegistryRow, model_key, with_for_update=True)
             if row is None:
                 raise ModelControlError("model is not registered")
             metrics = _runtime_metrics(row.runtime_json)
@@ -745,22 +753,34 @@ class ModelRegistry:
                 }
             )
             row.runtime_json = json.dumps(metrics, sort_keys=True)
-            if success:
+            # Keep qualification separate from temporary health states.
+            # A late success must not lift an existing provider cooldown.
+            if row.lifecycle in {"DISABLED", "DEPRECATED", "QUARANTINED"}:
+                pass
+            elif not success and failure_kind == "auth":
+                row.health_state = "QUARANTINED"
+                row.lifecycle = "QUARANTINED"
+                row.health_cooldown_until = now + timedelta(seconds=300)
+            elif not success and failure_kind == "rate_limited":
+                seconds = cooldown_seconds if math.isfinite(cooldown_seconds) and cooldown_seconds > 0 else 60
+                until = now + timedelta(seconds=min(max(seconds, 1), 31_536_000))
+                if row.health_cooldown_until is not None:
+                    until = max(until, _utc(row.health_cooldown_until))
+                row.health_state = "RATE_LIMITED"
+                if row.lifecycle in {"ACTIVE", "DEGRADED", "RATE_LIMITED"}:
+                    row.lifecycle = "RATE_LIMITED"
+                row.health_cooldown_until = until
+            elif row.health_cooldown_until is not None and _utc(row.health_cooldown_until) > now:
+                pass
+            elif success:
                 row.health_state = "HEALTHY"
                 row.health_cooldown_until = None
                 if row.lifecycle in {"DEGRADED", "RATE_LIMITED"}:
                     row.lifecycle = "ACTIVE"
-            elif failure_kind == "rate_limited":
-                row.health_state = "RATE_LIMITED"
-                row.lifecycle = "RATE_LIMITED"
-                row.health_cooldown_until = now + timedelta(seconds=max(cooldown_seconds, 1))
-            elif failure_kind == "auth":
-                row.health_state = "QUARANTINED"
-                row.lifecycle = "QUARANTINED"
-                row.health_cooldown_until = now + timedelta(seconds=max(cooldown_seconds, 300))
             elif consecutive_failures >= 3:
                 row.health_state = "DEGRADED"
-                row.lifecycle = "DEGRADED"
+                if row.lifecycle in {"ACTIVE", "DEGRADED", "RATE_LIMITED"}:
+                    row.lifecycle = "DEGRADED"
                 row.health_cooldown_until = now + timedelta(seconds=max(cooldown_seconds, 30))
             row.updated_at = now
 
@@ -769,12 +789,18 @@ class ModelRegistry:
         changed = 0
         with self._lock, self._session_factory.begin() as session:
             rows = session.scalars(
-                select(ModelRegistryRow).where(ModelRegistryRow.health_cooldown_until <= current)
+                select(ModelRegistryRow)
+                .where(ModelRegistryRow.health_cooldown_until <= current)
+                .order_by(ModelRegistryRow.model_key)
+                .with_for_update()
             ).all()
             for row in rows:
-                if row.health_state != "HEALTHY" and row.lifecycle in {"DEGRADED", "RATE_LIMITED"}:
+                if row.health_state in {"DEGRADED", "RATE_LIMITED"} and row.lifecycle in {
+                    "QUALIFIED", "ACTIVE", "DEGRADED", "RATE_LIMITED"
+                }:
                     row.health_state = "HEALTHY"
-                    row.lifecycle = "ACTIVE"
+                    if row.lifecycle in {"DEGRADED", "RATE_LIMITED"}:
+                        row.lifecycle = "ACTIVE"
                     row.health_cooldown_until = None
                     row.updated_at = current
                     changed += 1
@@ -1274,6 +1300,8 @@ class RouteRequest:
     manual_model_id: str | None = None
     execution_mode: Literal["customer", "evaluation"] = "customer"
     experiment_scope_key: str | None = None
+    allowed_model_keys: frozenset[str] | None = None
+    excluded_providers: frozenset[ProviderName] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -1311,7 +1339,21 @@ class AdaptiveModelRouter:
         current = _utc(now or datetime.now(timezone.utc))
         self._registry.recover_due(current)
         candidates = []
-        for model in self._registry.list():
+        models = self._registry.list()
+        # Provider account quotas may be shared across multiple models.
+        # Conservatively avoid all siblings during a persisted 429 cooldown.
+        cooling_providers = {
+            model.provider
+            for model in models
+            if model.health_state == "RATE_LIMITED"
+            and model.health_cooldown_until is not None
+            and model.health_cooldown_until > current
+        }
+        for model in models:
+            if request.allowed_model_keys is not None and model.model_key not in request.allowed_model_keys:
+                continue
+            if model.provider in request.excluded_providers or model.provider in cooling_providers:
+                continue
             allowed_lifecycles = {"ACTIVE"} if request.execution_mode == "customer" else {"QUALIFIED", "ACTIVE"}
             if model.lifecycle not in allowed_lifecycles or model.health_state != "HEALTHY":
                 continue
@@ -1359,14 +1401,22 @@ class AdaptiveModelRouter:
                     snapshots.append(snapshot)
             except (QuotaUnavailable, QuotaExceeded):
                 continue
-            snapshot = snapshots[0]
             if request.deadline_ms is not None and model.latency_p95_ms > request.deadline_ms:
                 continue
-            quota_headroom = 1 - (snapshot.tokens_used / snapshot.token_limit)
+            quota_headroom = min(
+                min(
+                    1 - snapshot.tokens_used / snapshot.token_limit,
+                    1 - snapshot.requests_used / snapshot.request_limit,
+                )
+                for snapshot in snapshots
+            )
+            # Normalize milliseconds to seconds; otherwise the latency term
+            # is almost zero for any ordinary remote request.
+            latency_score = 1 / (1 + max(model.latency_p95_ms, 0) / 1000)
             score = (
                 model.quality_score * 0.45
                 + model.citation_validity * 0.25
-                + (1 / max(model.latency_p95_ms, 1.0)) * 0.15
+                + latency_score * 0.15
                 + quota_headroom * 0.10
                 + (1 - model.failure_rate) * 0.05
             )
@@ -1392,6 +1442,10 @@ class AdaptiveModelRouter:
                 reasons=("qualified", "privacy-eligible", "free-eligible", "quota-admitted"),
             )
         return None
+
+    def release_undispatched(self, decision: RouteDecision) -> None:
+        """Release capacity when the dispatch budget expired before network I/O."""
+        self._quota.release(decision.reservation)
 
     def report_success(
         self,

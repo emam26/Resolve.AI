@@ -632,3 +632,48 @@ def test_actual_token_overrun_is_recorded_and_stops_further_dispatch() -> None:
     router.report_success(decision, actual_tokens=400, latency_ms=1)
     assert ledger.snapshot(descriptor.quota_scope).tokens_used == 400
     assert router.select(RouteRequest(estimated_tokens=1)) is None
+
+
+def test_evaluation_cooldown_never_promotes_qualified_model_to_active() -> None:
+    registry = ModelRegistry()
+    model = _descriptor("qualification-only")
+    registry.upsert_discovered([model])
+    registry.admit(model.model_key, model, _evidence())
+    registry.update_runtime(model.model_key, success=False, failure_kind="rate_limited", cooldown_seconds=90)
+    limited = registry.get(model.model_key)
+    assert limited.lifecycle == "QUALIFIED"
+    assert limited.health_state == "RATE_LIMITED"
+    registry.update_runtime(model.model_key, success=True, latency_ms=1)
+    assert registry.get(model.model_key).health_state == "RATE_LIMITED"
+    assert registry.recover_due(datetime.now(timezone.utc) + timedelta(seconds=91)) == 1
+    recovered = registry.get(model.model_key)
+    assert recovered.lifecycle == "QUALIFIED"
+    assert recovered.health_state == "HEALTHY"
+    ledger = QuotaLedger()
+    _configure_routing_scopes(ledger, (model,))
+    assert AdaptiveModelRouter(registry, ledger, account_scope_prefix="account:").select(RouteRequest()) is None
+
+
+def test_retry_after_accepts_http_date_and_rejects_nonfinite_values() -> None:
+    now = datetime(2026, 12, 3, 12, 0, 0, tzinfo=timezone.utc)
+    assert parse_rate_limit_headers({"Retry-After": "Thu, 03 Dec 2026 12:02:00 GMT"}, now=now).retry_after_seconds == 120
+    assert parse_rate_limit_headers({"Retry-After": "inf"}, now=now).retry_after_seconds is None
+    assert parse_rate_limit_headers({"Retry-After": "nan"}, now=now).retry_after_seconds is None
+
+
+def test_router_latency_score_has_material_effect_for_equally_qualified_models() -> None:
+    registry = ModelRegistry()
+    slow = _descriptor("a-slow", provider="groq")
+    fast = _descriptor("z-fast", provider="gemini")
+    registry.upsert_discovered([slow, fast])
+    registry.admit(slow.model_key, slow, replace(_evidence(), p95_latency_ms=2000))
+    registry.admit(fast.model_key, fast, replace(_evidence(), p95_latency_ms=200))
+    for model in (slow, fast):
+        registry.activate(model.model_key)
+    ledger = QuotaLedger()
+    _configure_routing_scopes(ledger, (slow, fast))
+    router = AdaptiveModelRouter(registry, ledger, account_scope_prefix="account:")
+    decision = router.select(RouteRequest(estimated_tokens=20))
+    assert decision.model_key == fast.model_key
+    router.release_undispatched(decision)
+    assert ledger.snapshot("account:gemini").requests_used == 0

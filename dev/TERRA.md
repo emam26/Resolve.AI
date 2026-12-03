@@ -19,4 +19,6 @@ The owner has authorized deletion of obsolete remote branches. Do not delete any
 
 Also read [04/LLM_CANDIDATE_QUALIFICATION.md](04/LLM_CANDIDATE_QUALIFICATION.md) for the lead's GPT-OSS adapter update and offline qualification-harness task. No live API calls until the owner separately approves a bounded, account-verified experiment and the lead reviews the harness.
 
+Verify the new latency-aware customer failover checkpoint in the qualification document and focused mock/real local PostgreSQL tests. Account-specific multi-window quotas and measured end-to-end latency remain gates before live activation.
+
 No reset/clean/stash/overwrite, cloud DB action, hosted model call, deployment or main push/merge. Deliver dev/04/RESULTS.md and reviewed commits; the remote lead reviews and authors Phase 05.
