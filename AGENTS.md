@@ -46,6 +46,12 @@ Build a **lean, working** AI customer-operations application for one fictional m
 - Never claim an API call/test/browser check passed unless actually executed. Report unverified areas clearly. Never weaken security checks just to pass tests.
 - Quality gates: authorization/ownership tests; published policy/version citations; human takeover blocking AI; refund state and duplicate protection; API contract parity; least relevant passing tests; honest demo labels.
 
+## Owner code-review reminders
+- Every dev-to-main PR must clearly state the owner code-review recommendation near the top, using `OWNER REVIEW REQUESTED` for complex or high-risk changes, or `ROUTINE — OPTIONAL CODE REVIEW` for straightforward, low-risk work. This is separate from the owner's release/merge approval, which always remains required.
+- Request the owner's personal review for material architecture/API changes, AI/RAG behavior or evaluation/model selection, database migrations/data integrity/concurrency, authentication/authorization/privacy/security, refund or business-state rules, provider/cost controls, and substantial or hard-to-reverse changes. Use judgment; a small security-sensitive diff can still warrant review.
+- For requested reviews, explain the reason, list a small number of prioritized file/function links pinned to the reviewed commit, summarize what changed and why, identify trade-offs and risks, show relevant tests and gaps, and ask concrete questions. Tell the owner explicitly in the chat handoff and PR description when the stable, tested diff is ready to inspect, before merge. Never claim the owner has reviewed it or rely on a self-approval in GitHub.
+- For routine changes, state why personal code review is optional, but provide test evidence and the normal owner merge checkpoint. If material changes land after review, refresh the reminder and the reviewed commit. The PR checklist is a workflow aid, not automatic branch protection. Use `.github/pull_request_template.md` for all release PRs, including API-created PRs.
+
 ## Navigation (load on demand)
 - `docs/PRODUCT_CONTEXT.md`: what V1 is and is not.
 - `docs/CONTRACTS.md`: provisional API/role/state handshake (lead freezes before parallel edits).
