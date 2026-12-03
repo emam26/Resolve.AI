@@ -16,6 +16,16 @@ jobs:
       - run: pip install -r backend/requirements.txt
       - run: python -m pytest -q
       - run: python -m compileall -q backend
+      - name: Offline public synthetic retrieval comparison
+        env:
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
+        run: python -m backend.app.rag.ranking_experiment --output ranking-experiment.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offline-ranking-comparison
+          path: ranking-experiment.json
+          retention-days: 14
 
   frontend:
     runs-on: ubuntu-latest

@@ -251,7 +251,7 @@ def _record_sort_key(record: PolicyRecord) -> tuple[str, str, str, str]:
 
 
 def _audience_allows(record: PolicyRecord, audience: PolicyAudience) -> bool:
-    if record.status != "published":
+    if record.status != "published" or not record.is_active:
         return False
     if audience == "customer":
         return record.visibility == "public"
