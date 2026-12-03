@@ -1,4 +1,4 @@
-# Engineering roadmap — first lead checkpoint (2026-12-03)
+# Engineering roadmap — schema reconciliation checkpoint (2026-12-03)
 
 Baseline: main at cfe0e51a6c25854ab8079985f2b1bf6bedda0189 (fix(integrations): clarify unavailable Shopify access). The latest push CI was reported successful; this is not fresh local test execution. The older test branch was seven commits behind main with no unique commits. No existing product feature should be rebuilt merely because it appears in an older plan.
 
@@ -21,10 +21,11 @@ Existing docs report M23 local evidence (344 passed / 42 skipped, 108 opt-in PG 
 
 | Priority | Scope | Exit gate |
 |---|---|---|
-| P0 — D01 (implementation in this change; verification pending) | Restore missing safe env example; align Render with required semantic retrieval; use verified cookie/bearer identity for malformed policy requests; correct obsolete fallback documentation. | Focused auth/security/policy tests; full regression; no live calls; review diff. |
-| P0 — D02 (next after D01) | Current-revision local baseline on disposable PostgreSQL and existing browser suite; verify readiness, policy indexing, auth/CSRF, ownership, handoff and refund separation. | Evidence tied to exact commit; review skips and reproducible failures; owner visual UAT. |
+| P0 — D01 (GitHub CI passed; local verification pending) | Restore missing safe env example; align Render with required semantic retrieval; use verified cookie/bearer identity for malformed policy requests; correct obsolete fallback documentation. | Focused auth/security/policy tests; full regression; no live calls; review diff. |
+| P0 — D01B (current task) | Recover the locally applied migration chain and dependent source changes; reconcile with dev before any hosted API startup. | Exact migration files/parents, schema contract, reviewed code diff, local Alembic head and isolated PostgreSQL checks; no stamping or downgrade. |
+| P0 — D02 (after D01B) | Current-revision local baseline on disposable PostgreSQL and existing browser suite; verify readiness, policy indexing, auth/CSRF, ownership, handoff and refund separation. | Evidence tied to exact commit; review skips and reproducible failures; owner visual UAT. |
 | P1 — D03 | Harden release reproducibility: assess browser CI, embedding availability, current model/cache memory footprint and policy index health. | Offline smoke coverage and documented resource budget; no auto model downloads or deploy. |
-| P1 — D04 | Evaluate hosted feasibility, especially managed semantic retrieval on the free target, hosted cross-origin cookies, TLS, backups, explicit migrations and readiness. | Owner-approved hosting plan; synthetic staging only; no public release until verified. |
+| P1 — D04 | Evaluate hosted feasibility, especially managed semantic retrieval on the free target, hosted cross-origin cookies, TLS, backups, explicit migrations and readiness. | Owner confirms region and resource limits, rotates compromised/previously exposed credentials, approves staging and verifies readiness; no public release until verified. |
 | P2 — D05 | Improve RAG quality using new authorized development labels, compare lexical/semantic results offline. | Separate retrieval and grounded-answer metrics; no protected holdouts or hosted generation; preserve fail-closed behavior. |
 | Deferred | Real provider evaluation, Shopify read-only integration, real data, multi-tenancy and billing. | Separate owner approval, privacy/quota evidence and scope decision. |
 
@@ -41,3 +42,15 @@ Retain the navy/teal UI and current API contracts. Production must not expose bu
 5. Full line-by-line audit and runtime verification are not complete. The remote lead enumerated the tree, read the product/workflow/readiness/config docs and inspected primary code paths and test inventory; the isolated execution environment could not resolve github.com for a clone. The local verification handoff exists to close that gap. No assertion of new test passes or deployment readiness.
 
 No app architecture changes, migrations, provider activation, or external deployment are included in D01.
+
+## Cloud database handoff — owner-reported, not independently verified
+
+The owner reports a provisioned Neon application database, pgvector installed, 18 policy embedding rows, a separate restored raw synthetic ecommerce source, a completed M11A import (14 table counts checked), and a successful pooled connection. The earlier 34 PostgreSQL/RAG integration tests were against a test database and do not establish production API readiness. No import needs repeating merely to establish a fresh baseline.
+
+GitHub main, dev and test all contain migrations only through 20261124_10. The owner reports Alembic 20261202_12 on the cloud database. The code constant SUPPORTED_ALEMBIC_HEAD, exact readiness check and Render template still target 20261124_10. The actual intervening migration chain and accompanying code must be recovered from the local checkout before release. Do not fabricate migrations or edit only the expected head, stamp a revision, downgrade the database, or re-run imports to hide the mismatch.
+
+D01 CI for commit 1315ee574af3e495d581d0e9542134dd822227a1 completed successfully (GitHub Actions run 47045526751). This does not verify the newer schema. The next handoff is D01B, then D02 on an isolated disposable test database/branch. The existing backend startup path can initialize sequence rows, ensure a synthetic conversation, and recover interrupted policy indexing; provisioned login/admission also writes state. Do not treat launching the API or logging in as a read-only probe of the cloud production branch. Review those paths against the recovered source before connecting.
+
+Hosted release gates: verify code/schema compatibility; owner rotates any exposed database credentials and updates private saved connections; confirm intended region and available resources; explicitly authorize isolated cloud tests; verify readiness, owned/foreign order lookup and managed published policy retrieval; inspect browser auth/CSRF on actual hosted origins. Runtime model cache and active managed index require separate evidence. Keep external inference disabled and deployment off.
+
+Actual account/project identifiers, database names, connection strings, credentials, and detailed incident records are intentionally excluded from this public repository. The owner retains those privately.
