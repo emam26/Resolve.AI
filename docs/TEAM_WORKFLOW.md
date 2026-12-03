@@ -25,6 +25,9 @@ These are *suggested boundaries*: adopt existing repo layout rather than imposin
 - Duplicate code, unnecessary classes/packages, expensive/mis-scoped tool calls and repeated analysis.
 - Report only **actionable, evidenced** P0/P1/P2 findings with file locations and short fix options; say explicitly when no relevant issue found. Separate speculation from verified defect. **Do not alter files.**
 
+## Owner review checkpoint
+At each stable release diff, follow AGENTS.md and the PR template: classify owner code review as requested or routine/optional, explain the reason, point to specific files/functions and the reviewed commit, provide actual test evidence and remaining risks, and explicitly notify the owner in the PR handoff when a complex change needs personal inspection. A material follow-up change requires an updated review reminder. Owner merge approval remains separate and mandatory for every release.
+
 ## Approval / spending boundary
 Lead can implement, test locally, and fix within authorized milestone without repeated human prompts. The owner has granted the remote lead standing authorization for direct development commits/pushes to dev and dev-to-main release PR creation (see dev/README.md). Terra publishing to dev requires explicit owner authorization and lead coordination. Only the owner merges releases to main. **Human authorization required** for other external paid or authenticated services, significant new packages, destructive data operations, architecture changes, deployments and production-like credentials. See `docs/MANUAL_ACTIONS.md`.
 

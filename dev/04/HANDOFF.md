@@ -18,6 +18,10 @@ Freeze additional development cases and metric definitions before candidate eval
 
 The lead's explicit provider-settings propagation fix and two regression tests at c7928f5 are already integrated; GitHub push and PR CI passed. Reuse and verify them rather than duplicating. Fix the remaining inherited env/dotenv test risk with safe local-only launch path and tests; preserve isolated ports and real rate limits. Verify production managed policy access/version/text negatives against actual PostgreSQL, cookie auth/CSRF and supported/failure paths on safe local app. Preserve Phase 03 browser flows. Inspect anonymous Docker volume only read-only; never delete unidentified storage. Complete final regression and stable independent review after writers stop. No new UI scope except accurate evaluation comparison and verified bug fixes.
 
+## D2 — hosted LLM preparation (offline; no activation)
+
+The owner has prioritized free LLM integration. Reuse the GPT-OSS adapter implementation and read [LLM candidate qualification](LLM_CANDIDATE_QUALIFICATION.md). Verify mock payloads and implement the bounded offline candidate qualification harness without weakening the existing trusted router. Account checks and a separately approved live tranche remain owner gates. Do not repeat M19 unmetered probes or claim qualification from a smoke test.
+
 ## E — delivery
 
 Work autonomously through A-D, continue independent tasks when blocked, no more than two repeated failed attempts at same cause without reassessment. Use one coherent local commit per milestone; do not leave substantial completed source uncommitted. Run focused tests, final full backend and approved opt-in PG suite, compileall, pip check, frontend typecheck/build and browser tests, git diff --check. Record actual exits/pass/fail/skip and real vs mocked. Update relevant docs with evidence only.

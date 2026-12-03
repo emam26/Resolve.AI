@@ -17,4 +17,6 @@ Preserve all local commits and the four modified screenshots. If the existing Te
 
 The owner has authorized deletion of obsolete remote branches. Do not delete any branch with unique remote commits, an open PR, or active local dependence; recheck origin/dev ancestry immediately before deletion. Report any unpushed local work and preserve it. Retire test and the lead settings feature branch once the old PR is closed and their tips are ancestors of dev; retire the old Terra remote branch only after local reconciliation. Do not delete local branches/worktrees.
 
+Also read [04/LLM_CANDIDATE_QUALIFICATION.md](04/LLM_CANDIDATE_QUALIFICATION.md) for the lead's GPT-OSS adapter update and offline qualification-harness task. No live API calls until the owner separately approves a bounded, account-verified experiment and the lead reviews the harness.
+
 No reset/clean/stash/overwrite, cloud DB action, hosted model call, deployment or main push/merge. Deliver dev/04/RESULTS.md and reviewed commits; the remote lead reviews and authors Phase 05.

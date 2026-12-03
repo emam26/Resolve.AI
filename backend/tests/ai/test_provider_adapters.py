@@ -80,6 +80,7 @@ def test_openai_compatible_adapters_cover_groq_openrouter_agnes_chutes_and_model
             body = request.read()
             payload = json.loads(body)
             assert payload["max_tokens"] == 256
+            assert payload["response_format"] == {"type": "json_object"}
             assert b"customer_id" not in body
             assert b"order_id" not in body
             assert b"secret-value" not in body
@@ -112,6 +113,71 @@ def test_openai_compatible_adapters_cover_groq_openrouter_agnes_chutes_and_model
         assert adapter.last_rate_limits is not None
         assert adapter.last_rate_limits.requests_remaining == 4
         assert len(seen) == 1
+
+
+@pytest.mark.parametrize("model_id", ["openai/gpt-oss-20b", "openai/gpt-oss-120b"])
+def test_groq_gpt_oss_requests_strict_schema_and_bounded_completion(model_id) -> None:
+    def handler(request: httpx.Request):
+        assert str(request.url) == "https://api.groq.com/openai/v1/chat/completions"
+        payload = json.loads(request.read())
+        assert payload["model"] == model_id
+        assert payload["max_completion_tokens"] == 256
+        assert "max_tokens" not in payload
+        assert payload["reasoning_effort"] == "low"
+        assert payload["include_reasoning"] is False
+        assert "tools" not in payload
+        response_format = payload["response_format"]
+        assert response_format["type"] == "json_schema"
+        contract = response_format["json_schema"]
+        assert contract["strict"] is True
+        schema = contract["schema"]
+        assert set(schema["required"]) == {"answer", "citation_ids"}
+        assert schema["additionalProperties"] is False
+        assert schema["properties"]["citation_ids"]["items"]["type"] == "string"
+        assert _conservative_prompt_token_bound(
+            PROMPT, include_groq_schema=True
+        ) >= _conservative_prompt_token_bound(PROMPT) + len(
+            json.dumps(response_format).encode("utf-8")
+        )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(EXPECTED)}}],
+                "usage": {"prompt_tokens": 40, "completion_tokens": 80, "total_tokens": 120},
+            },
+            request=request,
+        )
+
+    with _client(handler) as client:
+        adapter = OpenAICompatiblePolicyAnswerProvider(
+            "groq", model_id, "synthetic-key", client=client
+        )
+        assert adapter.generate(PROMPT) == EXPECTED
+        assert adapter.last_usage.accounted_tokens == 120
+
+
+def test_groq_gpt_oss_rejects_truncated_completion_without_retry() -> None:
+    requests = []
+
+    def handler(request: httpx.Request):
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "length", "message": {"content": json.dumps(EXPECTED)}}],
+                "usage": {"prompt_tokens": 40, "completion_tokens": 256, "total_tokens": 296},
+            },
+            request=request,
+        )
+
+    with _client(handler) as client:
+        adapter = OpenAICompatiblePolicyAnswerProvider(
+            "groq", "openai/gpt-oss-20b", "synthetic-key", client=client
+        )
+        with pytest.raises(ProviderRequestError, match="invalid_response"):
+            adapter.generate(PROMPT)
+        assert adapter.last_usage.accounted_tokens == 296
+    assert len(requests) == 1
 
 
 def test_gemini_adapter_uses_header_key_and_native_response_shape() -> None:

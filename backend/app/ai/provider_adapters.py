@@ -39,6 +39,31 @@ OPENAI_COMPATIBLE_BASE_URLS: Mapping[str, str] = {
     "agnes": "https://apihub.agnes-ai.com/v1",
     "chutes": "https://llm.chutes.ai/v1",
 }
+_GROQ_STRICT_MODELS = frozenset({"openai/gpt-oss-20b", "openai/gpt-oss-120b"})
+
+
+def _groq_policy_response_format() -> dict[str, Any]:
+    """Request the existing two-field answer contract using strict JSON."""
+    # Keep provider schema minimal; GeneratedPolicyAnswer and the answer
+    # boundary still enforce length, citation IDs, and evidence grounding.
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "policy_answer",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "answer": {"type": "string"},
+                    "citation_ids": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["answer", "citation_ids"],
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_CLOUDFLARE_BASE_URL = "https://api.cloudflare.com/client/v4"
 
@@ -155,7 +180,9 @@ def _prompt_messages(prompt: PolicyAnswerPrompt) -> tuple[str, str]:
     return system, user_payload
 
 
-def _conservative_prompt_token_bound(prompt: PolicyAnswerPrompt) -> int:
+def _conservative_prompt_token_bound(
+    prompt: PolicyAnswerPrompt, *, include_groq_schema: bool = False
+) -> int:
     """Return a provider-independent upper bound for prompt reservation.
 
     Byte-level tokenizers cannot produce more tokens than the UTF-8 bytes they
@@ -164,7 +191,11 @@ def _conservative_prompt_token_bound(prompt: PolicyAnswerPrompt) -> int:
     """
 
     system, user = _prompt_messages(prompt)
-    return len((system + "\n" + user).encode("utf-8")) + 16
+    bound = len((system + "\n" + user).encode("utf-8")) + 16
+    if include_groq_schema:
+        # Structured output instructions are additional provider input.
+        bound += len(json.dumps(_groq_policy_response_format()).encode("utf-8")) + 128
+    return bound
 
 
 def _parse_json_candidate(value: object) -> object:
@@ -497,23 +528,37 @@ class OpenAICompatiblePolicyAnswerProvider(_HTTPProvider):
     def generate(self, prompt: PolicyAnswerPrompt) -> object:
         self._begin_request(prompt)
         system, user = _prompt_messages(prompt)
+        strict_groq = self.provider == "groq" and self.model_id in _GROQ_STRICT_MODELS
+        payload: dict[str, Any] = {
+            "model": self.model_id,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "temperature": 0,
+            "max_tokens": self.max_output_tokens,
+            "response_format": {"type": "json_object"},
+        }
+        if strict_groq:
+            # GPT-OSS supports constrained JSON output. Its completion
+            # budget must also cover reasoning; no retries or tools.
+            payload.pop("max_tokens")
+            payload.update(
+                max_completion_tokens=self.max_output_tokens,
+                reasoning_effort="low",
+                include_reasoning=False,
+                response_format=_groq_policy_response_format(),
+            )
         body = self._post(
             self._endpoint,
             headers={"Authorization": f"Bearer {self._api_key}", "Accept": "application/json"},
-            payload={
-                "model": self.model_id,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-                "temperature": 0,
-                "max_tokens": self.max_output_tokens,
-                "response_format": {"type": "json_object"},
-            },
+            payload=payload,
         )
         self.last_usage = _usage_from_mapping(body.get("usage"))
         choices = body.get("choices")
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], Mapping):
+            raise self._request_error("invalid_response")
+        if strict_groq and choices[0].get("finish_reason") != "stop":
             raise self._request_error("invalid_response")
         message = choices[0].get("message")
         content = message.get("content") if isinstance(message, Mapping) else None
@@ -787,7 +832,17 @@ class RoutedPolicyAnswerProvider:
         if prompt.execution_scope != expected_scope:
             raise ProviderRequestError("router", "execution_scope_mismatch")
         started = perf_counter()
-        prompt_tokens = _conservative_prompt_token_bound(prompt)
+        # Reserve enough for the largest configured wire format before the
+        # router selects a model. Do not under-reserve a strict schema.
+        include_groq_schema = any(
+            isinstance(adapter, OpenAICompatiblePolicyAnswerProvider)
+            and adapter.provider == "groq"
+            and adapter.model_id in _GROQ_STRICT_MODELS
+            for adapter in self._adapters.values()
+        )
+        prompt_tokens = _conservative_prompt_token_bound(
+            prompt, include_groq_schema=include_groq_schema
+        )
         reserved_tokens = (
             prompt_tokens + self._estimated_tokens + self._reasoning_token_reserve
         )
