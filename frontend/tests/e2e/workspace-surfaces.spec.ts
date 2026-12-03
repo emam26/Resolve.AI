@@ -1,4 +1,22 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { startIsolatedBackend } from "./local-backend";
+
+const isolatedPolicyTest = test.extend<{ isolatedRequest: APIRequestContext }>({
+  isolatedRequest: async ({ playwright }, use) => {
+    const backend = await startIsolatedBackend();
+    try {
+      const request = await playwright.request.newContext({ baseURL: backend.baseURL });
+      try {
+        await use(request);
+      } finally {
+        await request.dispose();
+      }
+    } finally {
+      await backend.stop();
+    }
+  },
+});
 
 const adminActor = {
   actor_id: "merchant_admin_001",
@@ -317,7 +335,7 @@ test("workspace surfaces read from the local API", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Handoff", exact: true })).toHaveAttribute("aria-pressed", "true");
 });
 
-test("actual policy API enforces admin lifecycle and fails closed without an index updater", async ({ request }) => {
+isolatedPolicyTest("actual policy API enforces admin lifecycle and fails closed without an index updater", async ({ isolatedRequest: request }) => {
   const supportLogin = await request.post("/api/v1/auth/demo-login", {
     data: { demo_actor_id: "support_001" },
   });
@@ -328,7 +346,7 @@ test("actual policy API enforces admin lifecycle and fails closed without an ind
   expect(adminLogin.ok()).toBeTruthy();
   const supportHeaders = { Authorization: `Bearer ${(await supportLogin.json()).session_id}` };
   const adminHeaders = { Authorization: `Bearer ${(await adminLogin.json()).session_id}` };
-  const documentId = `playwright-policy-${Date.now()}`;
+  const documentId = `playwright-policy-${randomUUID()}`;
   const denied = await request.post("/api/v1/knowledge/policies", {
     headers: supportHeaders,
     data: {

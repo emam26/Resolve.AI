@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Final
 from uuid import uuid4
 
@@ -105,6 +106,7 @@ class RefundRepository:
         reason: str,
         idempotency_key: str,
         requested_by: str,
+        requested_by_role: str | None = None,
     ) -> StoredRefund | None:
         row = RefundRow(
             refund_id=f"refund_{uuid4().hex}",
@@ -128,6 +130,23 @@ class RefundRepository:
                 if conversation is None or conversation.state != "HUMAN_ACTIVE":
                     return None
                 session.add(row)
+                session.flush()
+                if requested_by_role is not None:
+                    from .operations import ActivityEventDraft, add_activity_event
+
+                    add_activity_event(
+                        session,
+                        ActivityEventDraft(
+                            actor_id=requested_by,
+                            actor_role=requested_by_role,
+                            action="refund_review_requested",
+                            subject_type="refund",
+                            subject_id=row.refund_id,
+                            created_at=datetime.now(timezone.utc),
+                            conversation_id=conversation_id,
+                            order_id=order_id,
+                        ),
+                    )
         except IntegrityError:
             existing = self.get_by_idempotency(conversation_id, idempotency_key)
             if existing is None:
@@ -150,6 +169,7 @@ class RefundRepository:
         new_state: str,
         decided_by: str,
         decision_note: str,
+        decided_by_role: str | None = None,
     ) -> StoredRefund | None:
         with self._session_factory.begin() as session:
             result = session.execute(
@@ -166,6 +186,28 @@ class RefundRepository:
             )
             if result.rowcount != 1:
                 return None
+            if decided_by_role is not None:
+                row = session.get(RefundRow, refund_id)
+                if row is not None:
+                    from .operations import ActivityEventDraft, add_activity_event
+
+                    add_activity_event(
+                        session,
+                        ActivityEventDraft(
+                            actor_id=decided_by,
+                            actor_role=decided_by_role,
+                            action=(
+                                "refund_approved"
+                                if new_state == "APPROVED_EXTERNAL_ACTION_REQUIRED"
+                                else "refund_rejected"
+                            ),
+                            subject_type="refund",
+                            subject_id=refund_id,
+                            created_at=datetime.now(timezone.utc),
+                            conversation_id=row.conversation_id,
+                            order_id=row.order_id,
+                        ),
+                    )
         return self.get(refund_id)
 
     @staticmethod

@@ -3,13 +3,33 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.app.contracts import ActorSummary
+from backend.app.rag.models import PolicyEvidence
 
 
 class StaffModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class PolicyPreviewRequest(StaffModel):
+    query: str = Field(min_length=1, max_length=500)
+
+    @field_validator("query", mode="before")
+    @classmethod
+    def trim_query(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class PolicyPreviewResponse(StaffModel):
+    answer: str | None
+    evidence: list[PolicyEvidence]
+    grounded: bool
+    needs_handoff: bool
+    retrieval_mode: Literal["lexical", "semantic", "semantic_unavailable"]
+    generation_mode: Literal["deterministic"] = "deterministic"
+    citation_ids: list[str]
 
 
 class RecentActivity(StaffModel):
@@ -138,6 +158,44 @@ class PolicyAuditResponse(StaffModel):
 
 class PolicyAuditListResponse(StaffModel):
     events: list[PolicyAuditResponse]
+
+
+class WorkspaceActivityEvent(StaffModel):
+    event_id: str
+    action: str
+    actor_id: str
+    actor_role: str
+    subject_type: str
+    subject_id: str
+    conversation_id: str | None
+    order_id: str | None
+    created_at: datetime
+
+
+class WorkspaceActivityResponse(StaffModel):
+    events: list[WorkspaceActivityEvent]
+
+
+class KnowledgeGapResponse(StaffModel):
+    gap_id: str
+    conversation_id: str
+    message_id: str
+    customer_question: str
+    reason_code: Literal["insufficient_published_policy"]
+    status: Literal["OPEN", "REVIEWING", "RESOLVED", "DISMISSED"]
+    revision: int = Field(ge=1)
+    reviewed_by: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class KnowledgeGapListResponse(StaffModel):
+    gaps: list[KnowledgeGapResponse]
+
+
+class UpdateKnowledgeGapRequest(StaffModel):
+    expected_revision: int = Field(ge=1)
+    status: Literal["REVIEWING", "RESOLVED", "DISMISSED"]
 
 
 class WorkspaceTeamResponse(StaffModel):

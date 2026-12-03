@@ -85,7 +85,9 @@ RESOLVEAI_PRODUCTION_AUTH_ENABLED=true
 RESOLVEAI_PRODUCTION_AUTH_USERS_JSON=<private JSON of provisioned scrypt hashes>
 RESOLVEAI_PRODUCTION_SESSION_TTL_SECONDS=3600
 RESOLVEAI_TRUSTED_PROXY_IPS=<only the explicitly trusted proxy CIDRs>
-RESOLVEAI_SUPPORTED_ALEMBIC_HEAD=20261124_10
+RESOLVEAI_SUPPORTED_AMBIC_HEAD=20261202_12
+RESOLVEAI_POLICY_RETRIEVAL=semantic
+RESOLVEAI_SENTENCE_TRANSFORMER_MODEL=sentence-transformers/all-MiniLM-L6-v2
 RESOLVEAI_EXTERNAL_INFERENCE_ENABLED=false
 RESOLVEAI_ZERO_COST_MODE=true
 RESOLVEAI_PROVIDER_REQUEST_QUOTA=0
@@ -105,6 +107,19 @@ Production startup requires `RESOLVEAI_COMMERCE_DATABASE_URL`; without it the
 application refuses to start rather than serving local synthetic order
 fixtures. It may point to the same approved Neon database when the imported
 `commerce_*` tables are present.
+
+Production also requires managed PostgreSQL semantic policy retrieval; the
+local lexical corpus is not a production fallback. The Render template selects
+semantic retrieval but does not provision an embedding model or policy index.
+Before approving a hosted release, explicitly provision the compatible
+384-dimensional sentence-transformers model in an approved local cache for
+the hosted runtime, verify the managed policy lifecycle and active published
+index, and exercise grounded customer retrieval. The runtime is local-files-only
+and must not silently download models. Missing embeddings/retrieval failures
+must hand off rather than answer from the bundled policies. Database readiness
+alone does not prove embedding/model readiness. If the free hosting resources
+cannot support this model, treat hosting as blocked and evaluate alternatives
+with the owner; do not weaken the production gate.
 
 On Render's free web plan, the service can sleep after 15 minutes without
 inbound traffic and its local filesystem is ephemeral. Free Render Postgres is
@@ -155,7 +170,7 @@ When provisioned production authentication uses PostgreSQL, sessions and
 admission windows are shared and revocable across app instances. SQLite/demo
 mode intentionally remains process-local and synthetic-only. `/readyz` fails
 closed when PostgreSQL is unavailable, any required table is missing, or
-`alembic_version` is not `20261124_10`; it never runs a migration. A hosted
+`alembic_version` is not `20261202_12`; it never runs a migration. A hosted
 deployment still needs an explicit PostgreSQL connection and browser
 cross-origin validation before claiming readiness.
 

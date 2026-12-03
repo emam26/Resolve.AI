@@ -86,6 +86,10 @@ def _answer_text(evidence: PolicyEvidence, corpus: Sequence[PolicyRecord]) -> st
             and record.document_version == evidence.document_version
             and record.section == evidence.section
             and record.release_id == evidence.release_id
+            and record.status == "published"
+            and record.visibility == evidence.visibility
+            and record.is_active
+            and record.text == evidence.text
         ):
             return record.answer_text or record.text
     # This path is defensive: evidence from the retriever should always come

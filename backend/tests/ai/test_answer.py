@@ -503,3 +503,29 @@ def test_injected_semantic_retriever_keeps_published_and_audience_filters() -> N
     assert staff_refund.grounded is True
     assert staff_refund.evidence[0].document_id == "refund-review-policy"
     assert staff_refund.evidence[0].visibility == "internal"
+
+def test_template_requires_exact_retrieved_policy_text():
+    record = next(
+        item for item in POLICY_CORPUS
+        if item.document_id == "delivery-policy"
+        and item.document_version == "v2"
+        and item.section == "Delayed shipments"
+    )
+    evidence = PolicyEvidence(
+        document_id=record.document_id,
+        document_version=record.document_version,
+        section=record.section,
+        release_id=record.release_id,
+        visibility="public",
+        score=1.0,
+        text="Contact support to receive a tracking investigation reference.",
+        status="published",
+        is_active=True,
+    )
+    result = answer_from_published_policy(
+        "shipment delayed", policy_retriever=RecordingPolicyRetriever([evidence])
+    )
+    assert result.grounded
+    assert result.answer == evidence.text
+    assert result.citation_ids == ["evidence-1"]
+    assert result.evidence == [evidence]

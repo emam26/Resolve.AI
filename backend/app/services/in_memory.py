@@ -21,9 +21,12 @@ from backend.app.contracts import (
     AppendMessageResponse,
     ConversationSummary,
     CreateConversationRequest,
+    CreateInternalNoteRequest,
     CreateRefundRequest,
     DemoLoginResponse,
     Message,
+    InternalNotesResponse,
+    StaffInternalNote,
     OrderSummary,
     RefundListResponse,
     RefundSummary,
@@ -46,7 +49,8 @@ from backend.app.db import (
     StoredPolicyAudit,
     StoredPolicyVersion,
 )
-from backend.app.db.conversations import create_database_engine
+from backend.app.db.conversations import StoredInternalNote, create_database_engine
+from backend.app.db.operations import OperationalRepository, StoredKnowledgeGap
 from backend.app.commerce import CommerceRepository
 from backend.app.diagnostics import log_event
 
@@ -219,6 +223,10 @@ MESSAGE_TIMESTAMP = datetime(2026, 11, 21, 12, 0, tzinfo=timezone.utc)
 REFUNDABLE_LIMIT_CENTS = 5000
 
 
+def _aware_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
 class ConversationStateConflict(RuntimeError):
     """Raised when a requested transition is not valid for the current state."""
 
@@ -296,6 +304,9 @@ class InMemoryResolveService:
         self._refund_repository = RefundRepository(
             configured_database_url, engine=database_engine
         )
+        self._operations_repository = OperationalRepository(
+            configured_database_url, engine=database_engine, initialize_schema=False
+        )
         self._policy_repository = PolicyRepository(
             configured_database_url,
             engine=database_engine,
@@ -323,21 +334,22 @@ class InMemoryResolveService:
                 ),
             ),
         }
-        try:
-            self._repository.ensure_conversation(
-                "conv_foreign_001",
-                owner_customer_id="customer_002",
-                channel="widget",
-                state="AI_ACTIVE",
-                order_id="order_1002",
-                created_at=MESSAGE_TIMESTAMP,
-            )
-        except SQLAlchemyError:
-            # Do not turn a reachable-but-unmigrated managed database into a
-            # process-startup crash.  The readiness route will reject it until
-            # the expected schema and Alembic head are available.
-            if database_engine.dialect.name == "sqlite":
-                raise
+        if self._allow_demo_fixtures:
+            try:
+                self._repository.ensure_conversation(
+                    "conv_foreign_001",
+                    owner_customer_id="customer_002",
+                    channel="widget",
+                    state="AI_ACTIVE",
+                    order_id="order_1002",
+                    created_at=MESSAGE_TIMESTAMP,
+                )
+            except SQLAlchemyError:
+                # Do not turn a reachable-but-unmigrated managed database into a
+                # process-startup crash.  The readiness route will reject it until
+                # the expected schema and Alembic head are available.
+                if database_engine.dialect.name == "sqlite":
+                    raise
 
     @staticmethod
     def actor_summary(actor_id: str = DEMO_ACTOR_ID) -> ActorSummary:
@@ -584,6 +596,83 @@ class InMemoryResolveService:
             )
         return sorted(events, key=lambda item: item.created_at, reverse=True)
 
+    def workspace_activity(
+        self, actor: ActorSummary, *, limit: int = 100
+    ) -> list[dict[str, object]]:
+        """Return a bounded metadata-only activity stream for workspace admins."""
+
+        if actor.role != "merchant_admin":
+            raise ForbiddenOperation("workspace activity requires merchant_admin")
+        bounded = max(1, min(limit, 100))
+        events: list[dict[str, object]] = [
+            {
+                "event_id": item.event_id,
+                "action": item.action,
+                "actor_id": item.actor_id,
+                "actor_role": item.actor_role,
+                "subject_type": item.subject_type,
+                "subject_id": item.subject_id,
+                "conversation_id": item.conversation_id,
+                "order_id": item.order_id,
+                "created_at": _aware_utc(item.created_at),
+            }
+            for item in self._operations_repository.list_activity(limit=bounded)
+        ]
+        events.extend(
+            {
+                "event_id": item.audit_id,
+                "action": item.action,
+                "actor_id": item.actor_id,
+                "actor_role": item.actor_role,
+                "subject_type": "policy_version",
+                "subject_id": f"{item.document_id}@{item.document_version}",
+                "conversation_id": None,
+                "order_id": None,
+                "created_at": _aware_utc(item.created_at),
+            }
+            for item in self._policy_repository.recent_audits(limit=bounded)
+        )
+        events.sort(
+            key=lambda event: (event["created_at"], str(event["event_id"])),
+            reverse=True,
+        )
+        return events[:bounded]
+
+    def knowledge_gaps(
+        self, actor: ActorSummary, *, status: str | None = "OPEN", limit: int = 100
+    ) -> list[StoredKnowledgeGap]:
+        if actor.role not in {"support_agent", "merchant_admin"}:
+            raise ForbiddenOperation("knowledge-gap triage requires support staff")
+        return self._operations_repository.list_knowledge_gaps(
+            status=status, limit=max(1, min(limit, 100))
+        )
+
+    def update_knowledge_gap(
+        self,
+        gap_id: str,
+        *,
+        expected_revision: int,
+        status: str,
+        actor: ActorSummary,
+    ) -> StoredKnowledgeGap | None:
+        if actor.role not in {"support_agent", "merchant_admin"}:
+            raise ForbiddenOperation("knowledge-gap triage requires support staff")
+        return self._operations_repository.update_knowledge_gap(
+            gap_id,
+            expected_revision=expected_revision,
+            status=status,
+            reviewed_by=actor.actor_id,
+            updated_at=datetime.now(timezone.utc),
+            reviewer_role=actor.role,
+        )
+
+    def get_knowledge_gap(
+        self, gap_id: str, actor: ActorSummary
+    ) -> StoredKnowledgeGap | None:
+        if actor.role not in {"support_agent", "merchant_admin"}:
+            raise ForbiddenOperation("knowledge-gap triage requires support staff")
+        return self._operations_repository.get_gap(gap_id)
+
     def order_for_actor(self, order_id: str, actor: ActorSummary) -> OrderSummary | None:
         if actor.role != "customer":
             return None
@@ -649,6 +738,8 @@ class InMemoryResolveService:
             state="AI_ACTIVE",
             order_id=request.order_id,
             created_at=MESSAGE_TIMESTAMP,
+            audit_actor_id=actor.actor_id,
+            audit_actor_role=actor.role,
         )
         return self._customer_summary(record)
 
@@ -680,10 +771,15 @@ class InMemoryResolveService:
             author_type="customer",
             content=content,
             created_at=MESSAGE_TIMESTAMP,
+            audit_actor_id=actor.actor_id,
+            audit_actor_role=actor.role,
+            audit_action="customer_message_received",
         )
         if updated is None:
             raise ConversationStateConflict("resolved conversations are read-only")
-        message = updated.messages[-1]
+        message = updated.appended_message
+        if message is None:
+            raise RuntimeError("message append did not return its inserted message")
         try:
             prior_memory = self._memory_repository.select_for_context(
                 actor.customer_id or "", content, limit=5
@@ -736,6 +832,23 @@ class InMemoryResolveService:
             response_provider=self._response_provider,
             memory=memory_context,
         )
+        if (
+            investigation.handoff_reason == "insufficient_published_policy"
+            and investigation.retrieval_mode != "semantic_unavailable"
+        ):
+            try:
+                self._operations_repository.create_knowledge_gap(
+                    conversation_id=conversation_id,
+                    message_id=message.message_id,
+                    reason_code="insufficient_published_policy",
+                    created_at=datetime.now(timezone.utc),
+                )
+            except (SQLAlchemyError, OSError) as error:
+                log_event(
+                    "knowledge_gap_capture_unavailable",
+                    error_category="optional_context_unavailable",
+                    error_type=type(error).__name__,
+                )
         assistant_reply = None
         if investigation.outcome == "ANSWER" and investigation.answer is not None:
             with_assistant = self._repository.append_message_if_state(
@@ -744,6 +857,9 @@ class InMemoryResolveService:
                 author_type="assistant",
                 content=investigation.answer,
                 created_at=MESSAGE_TIMESTAMP,
+                audit_actor_id="resolveai-system",
+                audit_actor_role="system",
+                audit_action="assistant_reply_sent",
             )
             if with_assistant is None:
                 current = self._repository.get(conversation_id)
@@ -804,6 +920,9 @@ class InMemoryResolveService:
             conversation_id,
             expected_state="AI_ACTIVE",
             new_state="HANDOFF_QUEUED",
+            audit_actor_id=actor.actor_id,
+            audit_actor_role=actor.role,
+            audit_action="human_handoff_requested",
         )
         if updated is None:
             raise ConversationStateConflict("handoff state changed concurrently")
@@ -815,6 +934,53 @@ class InMemoryResolveService:
         return SupportInboxResponse(
             conversations=[self._support_summary(record) for record in self._repository.list_support()]
         )
+
+    def internal_notes(
+        self, conversation_id: str, actor: ActorSummary
+    ) -> InternalNotesResponse | None:
+        if actor.role != "support_agent":
+            raise ForbiddenOperation("internal notes require support_agent")
+        record = self._repository.get(conversation_id)
+        if record is None or record.state == "AI_ACTIVE":
+            return None
+        return InternalNotesResponse(
+            notes=[
+                self._internal_note(note)
+                for note in self._repository.list_internal_notes(conversation_id)
+            ]
+        )
+
+    def create_internal_note(
+        self,
+        conversation_id: str,
+        request: CreateInternalNoteRequest,
+        actor: ActorSummary,
+    ) -> StaffInternalNote | None:
+        if actor.role != "support_agent":
+            raise ForbiddenOperation("internal notes require support_agent")
+        record = self._repository.get(conversation_id)
+        if record is None or record.state == "AI_ACTIVE":
+            return None
+        if record.state != "HUMAN_ACTIVE":
+            raise ConversationStateConflict("internal notes require HUMAN_ACTIVE")
+        if record.assigned_staff_id != actor.actor_id:
+            raise ForbiddenOperation("conversation is assigned to another support agent")
+        stored = self._repository.append_internal_note_if_assigned_active(
+            conversation_id,
+            author_staff_id=actor.actor_id,
+            content=request.content,
+            created_at=datetime.now(timezone.utc),
+        )
+        if stored is None:
+            current = self._repository.get(conversation_id)
+            if current is None or current.state == "AI_ACTIVE":
+                return None
+            if current.state != "HUMAN_ACTIVE":
+                raise ConversationStateConflict("conversation state changed concurrently")
+            if current.assigned_staff_id != actor.actor_id:
+                raise ForbiddenOperation("conversation is assigned to another support agent")
+            raise ConversationStateConflict("internal note state changed concurrently")
+        return self._internal_note(stored)
 
     def operations_summary(self, actor: ActorSummary) -> dict[str, object]:
         """Return persisted operational counts for authorized staff roles."""
@@ -893,6 +1059,9 @@ class InMemoryResolveService:
             expected_state="HANDOFF_QUEUED",
             new_state="HUMAN_ACTIVE",
             assigned_staff_id=actor.actor_id,
+            audit_actor_id=actor.actor_id,
+            audit_actor_role=actor.role,
+            audit_action="conversation_claimed",
         )
         if updated is None:
             raise ConversationStateConflict("conversation was already claimed")
@@ -916,6 +1085,9 @@ class InMemoryResolveService:
             author_type="staff",
             content=content,
             created_at=MESSAGE_TIMESTAMP,
+            audit_actor_id=actor.actor_id,
+            audit_actor_role=actor.role,
+            audit_action="staff_reply_sent",
         )
         if updated is None:
             raise ConversationStateConflict("staff reply state changed concurrently")
@@ -945,6 +1117,9 @@ class InMemoryResolveService:
             conversation_id,
             expected_state="HUMAN_ACTIVE",
             new_state="RESOLVED",
+            audit_actor_id=actor.actor_id,
+            audit_actor_role=actor.role,
+            audit_action="conversation_resolved",
         )
         if updated is None:
             raise ConversationStateConflict("conversation state changed concurrently")
@@ -999,6 +1174,7 @@ class InMemoryResolveService:
             reason=reason,
             idempotency_key=idempotency_key,
             requested_by=actor.actor_id,
+            requested_by_role=actor.role,
         )
         if stored is None:
             raise ConversationStateConflict("refund request state changed concurrently")
@@ -1058,6 +1234,7 @@ class InMemoryResolveService:
             ),
             decided_by=actor.actor_id,
             decision_note=clean_note,
+            decided_by_role=actor.role,
         )
         if updated is None:
             raise ConversationStateConflict("refund state changed concurrently")
@@ -1070,6 +1247,15 @@ class InMemoryResolveService:
             author_type=message.author_type,
             content=message.content,
             created_at=message.created_at,
+        )
+
+    @staticmethod
+    def _internal_note(note: StoredInternalNote) -> StaffInternalNote:
+        return StaffInternalNote(
+            note_id=note.note_id,
+            author_staff_id=note.author_staff_id,
+            content=note.content,
+            created_at=note.created_at,
         )
 
     def _customer_summary(self, record: StoredConversation) -> ConversationSummary:

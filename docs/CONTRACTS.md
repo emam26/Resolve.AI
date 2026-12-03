@@ -384,8 +384,13 @@ The lead owns this document and the shared OpenAPI contract when created. Worker
 - `POST /api/v1/auth/login` — existing M21 provisioned account login `{username,password}`, returns `{actor,csrf_token}` with HttpOnly session cookie. Production UI uses cookie credentials, keeps only the CSRF nonce in memory and verifies `/me`. Cookie-authenticated mutations reject a missing or empty CSRF cookie or header. No session tokens are stored in localStorage.
 
 Provisioned production sessions and admission windows use the configured
-PostgreSQL database at Alembic head `20261124_10`; unavailable or unmigrated
+PostgreSQL database at Alembic head `20261202_12`; unavailable or unmigrated
 auth state returns a safe `503` rather than falling back to demo auth.
 Synthetic demo authentication remains local-only and uses the bounded
 in-process test path. These additions are locally verified contracts; hosted
 cross-origin cookie behavior and owner visual approval remain separate gates.
+
+## Phase 03 policy inspection
+
+- `POST /api/v1/knowledge/playground` — merchant admin only; customer-visible policy evidence, bounded query, deterministic output and existing CSRF/admission checks. Retrieval failures and insufficient evidence hand off. Production retrieval excludes unmanaged and stale evidence before ranking.
+- `GET /api/v1/knowledge/evaluation-report` — merchant admin only; a fixed, validated aggregate synthetic report or an unavailable state. It does not run evaluations or accept paths. A source/corpus mismatch is labeled historical; it does not qualify a live model.

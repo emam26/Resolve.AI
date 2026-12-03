@@ -13,6 +13,8 @@ import {
   type DemoLoginResponse,
 } from './api';
 import { Icon, PageHeading, type Surface } from './DesignShell';
+import PolicyPreview from './PolicyPreview';
+import EvaluationReport from './EvaluationReport';
 
 type LoadingAction = 'cases' | 'order' | 'catalog' | 'document' | 'audit';
 
@@ -277,8 +279,9 @@ export default function ExtraSurface({
 
   if (surface === 'playground') {
     return <>
-      <PageHeading title="Retrieval playground" subtitle="Inspect published catalog records before testing customer answers." actions={button('Open knowledge base', 'knowledge')} />
-      <Unavailable>Catalog inspection only: this uses the published-policy search endpoint, not semantic retrieval, a generated answer, or an evaluation run.</Unavailable>
+      <PageHeading title="Retrieval playground" subtitle="Preview grounded policy answers and inspect their source records." actions={button('Open knowledge base', 'knowledge')} />
+      {session?.actor.role === 'merchant_admin' && <PolicyPreview key={session.session_id} sessionId={session.session_id} />}
+      <Unavailable>Catalog search below is separate from the deterministic policy preview. It is not a retrieval evaluation.</Unavailable>
       {alert}
       <div className="grid g64">
         <Panel title="Search published policies" subtitle="No model calls" busy={loadingAction === 'catalog'}>
@@ -318,7 +321,9 @@ export default function ExtraSurface({
   if (surface === 'evaluations') {
     return <>
       <PageHeading title="AI evaluations" subtitle="Review the quality gates required before enabling unattended customer answers." actions={button('Retrieval playground', 'playground')} />
-      <Unavailable>No evaluation-results endpoint is exposed to this frontend. Historical benchmark results are not represented as live measurements.</Unavailable>
+      {session?.actor.role === 'merchant_admin'
+        ? <EvaluationReport key={session.session_id} sessionId={session.session_id} />
+        : <Unavailable>Sign in as a merchant administrator to view evaluation evidence.</Unavailable>}
       <div className="grid g64">
         <Panel title="Planned test suite" subtitle="Release requirements; not measured results">
           {['Policy version mismatch', 'Unauthorized order request', 'Ambiguous refund eligibility', 'Human takeover concurrency', 'Approval vs execution', 'Missing provider transaction'].map((item) => <div className="checkline" key={item}>

@@ -22,7 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
-from backend.app.db.policies import StoredPolicyVersion, PolicyVersionRow
+from backend.app.db.policies import PolicySectionRow, StoredPolicyVersion, PolicyVersionRow
 
 from .models import PolicyAudience, PolicyEvidence, PolicyRecord
 from .semantic import (
@@ -82,6 +82,7 @@ class PgVectorPolicyRetriever:
         embedding_provider: EmbeddingProvider,
         *,
         minimum_score: float = DEFAULT_SEMANTIC_MINIMUM_SCORE,
+        managed_only: bool = False,
     ) -> None:
         if not database_url.startswith(("postgresql", "postgres")):
             raise ValueError("PgVectorPolicyRetriever requires a PostgreSQL URL")
@@ -89,6 +90,12 @@ class PgVectorPolicyRetriever:
         self._session_factory = sessionmaker(self._engine, expire_on_commit=False)
         self._embedding_provider = embedding_provider
         self._minimum_score = minimum_score
+        self._managed_only = managed_only
+
+    @property
+    def managed_only(self) -> bool:
+        """Whether legacy seeded rows are excluded before ranking."""
+        return self._managed_only
 
     def retrieve_published_policy(
         self,
@@ -143,6 +150,7 @@ class PgVectorPolicyRetriever:
             audience=audience,
             top_k=top_k,
             minimum_score=minimum_score,
+            managed_only=self._managed_only,
         )
         with self._session_factory() as session:
             rows = session.execute(statement).all()
@@ -288,6 +296,7 @@ def build_pgvector_policy_query(
     top_k: int = 3,
     *,
     minimum_score: float = DEFAULT_SEMANTIC_MINIMUM_SCORE,
+    managed_only: bool = False,
 ):
     """Build a parameterized, visibility-safe cosine-distance query.
 
@@ -319,6 +328,23 @@ def build_pgvector_policy_query(
         PolicyVersionRow.is_active.is_(True),
         PolicyVersionRow.index_state == "READY",
     )
+    # Enforce provenance before ORDER BY/LIMIT. Filtering the returned
+    # top-k in Python would allow legacy or stale rows to crowd out valid
+    # managed evidence. The section must still exist and match its text.
+    if managed_only:
+        current_section = (
+            select(1)
+            .where(
+                PolicySectionRow.version_id == PolicyEmbeddingRow.version_id,
+                PolicySectionRow.section == PolicyEmbeddingRow.section,
+                PolicySectionRow.text == PolicyEmbeddingRow.text,
+            )
+            .correlate(PolicyEmbeddingRow)
+            .exists()
+        )
+        eligible_policy = and_(managed_policy, current_section)
+    else:
+        eligible_policy = or_(legacy_policy, managed_policy)
     return (
         select(PolicyEmbeddingRow, distance)
         .outerjoin(
@@ -328,7 +354,7 @@ def build_pgvector_policy_query(
         .where(
             PolicyEmbeddingRow.status == "published",
             visibility_filter,
-            or_(legacy_policy, managed_policy),
+            eligible_policy,
             distance <= maximum_distance,
         )
         .order_by(

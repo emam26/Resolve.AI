@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from fastapi.testclient import TestClient
 
 from backend.app.api import create_app
-from backend.app.db.policies import PolicyRepository, PolicySection, PolicyVersionRow, StoredPolicyVersion
+from backend.app.db.policies import PolicyRepository, PolicySection, PolicySectionRow, PolicyVersionRow, StoredPolicyVersion
 from backend.app.ai.answer import answer_from_published_policy
 from backend.app.rag.fulltext import build_full_text_policy_query
 from backend.app.rag.models import PolicyEvidence
@@ -446,3 +446,86 @@ def test_managed_evidence_keeps_frozen_transport_shape() -> None:
         text="Shipping guidance.",
     )
     assert "version_id" not in evidence.model_dump(mode="json")
+
+def test_managed_only_sql_excludes_legacy_before_limit() -> None:
+    compiled = build_pgvector_policy_query(
+        _vector(), managed_only=True, top_k=1
+    ).compile(dialect=postgresql.dialect())
+    sql = str(compiled).lower()
+    assert "policy_embeddings.version_id is not null" in sql
+    assert "policy_embeddings.version_id is null" not in sql
+    assert "exists" in sql
+    assert "policy_sections.text = policy_embeddings.text" in sql
+    assert sql.index("where") < sql.index("order by") < sql.index("limit")
+
+
+def test_managed_only_filters_stale_and_legacy_before_ranking(managed_postgres_engine):
+    engine = managed_postgres_engine
+    policy = _policy(
+        version_id="pv_m15_rank",
+        document_id="m15-rank-managed",
+        release_id="release_m15_rank",
+        sections=(("Shipping", "Current shipping guidance."),),
+    )
+    _insert_version(engine, policy)
+    query_vector = _vector(380)
+    valid_vector = _vector(380, 0.8)
+    valid_vector[381] = 0.6
+
+    class FixedProvider:
+        def embed(self, texts):
+            return [query_vector for _ in texts]
+
+    common = dict(
+        document_version=policy.document_version,
+        section="Shipping", status="published", visibility="public",
+    )
+    with Session(engine) as session, session.begin():
+        session.add(PolicySectionRow(
+            version_id=policy.version_id,
+            section="Shipping", text="Current shipping guidance.", position=0,
+        ))
+        session.add(PolicyEmbeddingRow(
+            **common, version_id=policy.version_id,
+            document_id=policy.document_id, release_id=policy.release_id,
+            text="Current shipping guidance.", embedding=valid_vector,
+        ))
+        # This row has a valid managed version but no corresponding section.
+        session.add(PolicyEmbeddingRow(
+            version_id=policy.version_id, document_id=policy.document_id,
+            document_version=policy.document_version, release_id=policy.release_id,
+            section="Removed section", status="published", visibility="public",
+            text="Obsolete shipping guidance.", embedding=query_vector,
+        ))
+        for n in range(4):
+            session.add(PolicyEmbeddingRow(
+                **common, version_id=None, document_id=f"m15-rank-legacy-{n}",
+                release_id=f"release_m15_rank_legacy_{n}",
+                text="Bundled shipping guidance.", embedding=query_vector,
+            ))
+    retriever = PgVectorPolicyRetriever(
+        engine.url.render_as_string(hide_password=False),
+        FixedProvider(), managed_only=True,
+    )
+    try:
+        for retrieve in (
+            retriever.retrieve_published_policy,
+            retriever.retrieve_published_policy_candidates,
+        ):
+            evidence = retrieve("shipping", top_k=1)
+            assert len(evidence) == 1
+            assert evidence[0].document_id == policy.document_id
+            assert evidence[0].text == "Current shipping guidance."
+        # A still-existing section with mismatched text is also ineligible.
+        with Session(engine) as session, session.begin():
+            session.execute(update(PolicySectionRow).where(
+                PolicySectionRow.version_id == policy.version_id
+            ).values(text="New authoritative shipping guidance."))
+        for retrieve in (
+            retriever.retrieve_published_policy,
+            retriever.retrieve_published_policy_candidates,
+        ):
+            evidence = retrieve("shipping", top_k=3)
+            assert all(not item.document_id.startswith("m15-rank-") for item in evidence)
+    finally:
+        retriever.close()

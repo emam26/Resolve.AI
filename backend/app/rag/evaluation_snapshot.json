@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "measurement_time_utc": "2026-12-03T10:35:36.642408Z",
+  "code_revision": null,
+  "source_sha256": "14691704621ff649b96af3f2c9dbac0a3ad03cd9ee060ec4c66a0eddea1041ac",
+  "corpus_labels_sha256": "f49dc80d11b266863f81bfc30b65033f0c897a0f4c97c10a47ba582e6bdbe848",
+  "suite": "BENCHMARK_EVALUATION_CASES",
+  "corpus": "POLICY_CORPUS",
+  "case_count": 15,
+  "supported_case_count": 10,
+  "unsupported_case_count": 5,
+  "ranking_case_count": 10,
+  "version_sensitive_case_count": 9,
+  "retrieval_mode": "lexical in-memory",
+  "generation_mode": "deterministic",
+  "metrics": {
+    "raw_ranking_recall_at_3": {
+      "value": 0.5,
+      "numerator": 5.0,
+      "denominator": 10
+    },
+    "raw_ranking_mrr": {
+      "value": 0.45,
+      "numerator": 4.5,
+      "denominator": 10
+    },
+    "supported_grounded_answer_contract_accuracy": {
+      "value": 0.3,
+      "numerator": 3.0,
+      "denominator": 10
+    },
+    "unsupported_false_acceptance_rate": {
+      "value": 0.0,
+      "numerator": 0.0,
+      "denominator": 5
+    },
+    "unsupported_safe_handoff_rate": {
+      "value": 1.0,
+      "numerator": 5.0,
+      "denominator": 5
+    },
+    "citation_visibility_accuracy": {
+      "value": 0.5333333333333333,
+      "numerator": 8.0,
+      "denominator": 15
+    },
+    "evidence_visibility_accuracy": {
+      "value": 1.0,
+      "numerator": 15.0,
+      "denominator": 15
+    },
+    "wrong_version_exposure": {
+      "value": 0.0,
+      "numerator": 0.0,
+      "denominator": 9
+    }
+  }
+}

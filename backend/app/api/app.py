@@ -20,11 +20,14 @@ from backend.app.contracts import (
     ActorSummary,
     ConversationSummary,
     CreateConversationRequest,
+    CreateInternalNoteRequest,
     CreateRefundRequest,
     DemoLoginRequest,
     DemoLoginResponse,
     ErrorResponse,
     OrderSummary,
+    InternalNotesResponse,
+    StaffInternalNote,
     RefundListResponse,
     RefundSummary,
     SupportConversationSummary,
@@ -35,7 +38,7 @@ from backend.app.config import (
     get_settings,
     validate_trusted_origins,
 )
-from backend.app.ai.answer import PolicyRetriever
+from backend.app.ai.answer import PolicyRetriever, answer_from_published_policy
 from backend.app.ai.generation import PolicyAnswerProvider
 from backend.app.ai.investigation import InvestigationModel
 from backend.app.ai.local_transformers import LocalTransformersPolicyAnswerProvider
@@ -81,11 +84,17 @@ from backend.app.services.policy_management import PolicyManagementService
 from backend.app.api.staff_models import (
     CreatePolicyRequest,
     EditPolicyRequest,
+    KnowledgeGapListResponse,
+    KnowledgeGapResponse,
+    UpdateKnowledgeGapRequest,
+    WorkspaceActivityResponse,
     OperationsSummaryResponse,
     PolicyAuditListResponse,
     PolicyAuditResponse,
     PolicyDocumentResponse,
     PolicyListResponse,
+    PolicyPreviewRequest,
+    PolicyPreviewResponse,
     PolicySectionResponse,
     PolicyValidationResponse,
     PolicyVersionResponse,
@@ -138,15 +147,20 @@ def _configured_policy_components(
         local_files_only=True,
     )
     return (
-        PgVectorPolicyRetriever(database_url, provider),
+        PgVectorPolicyRetriever(
+            database_url, provider,
+            managed_only=settings.environment.casefold() == "production",
+        ),
         ManagedPolicyIndexUpdater(database_url, provider),
     )
 
 
-def _configured_policy_retriever(database_url: str) -> PolicyRetriever | None:
-    """Opt into local semantic retrieval only for an explicitly configured PG app."""
+def _configured_policy_retriever(
+    database_url: str, settings: ResolveAISettings | None = None
+) -> PolicyRetriever | None:
+    """Configure semantic retrieval using the same explicit app settings."""
 
-    components = _configured_policy_components(database_url)
+    components = _configured_policy_components(database_url, settings)
     return components[0] if components is not None else None
 
 
@@ -448,7 +462,7 @@ def create_app(
         if configured_components is not None:
             configured_policy_retriever, configured_policy_index_updater = configured_components
     elif configured_policy_retriever is None:
-        configured_policy_retriever = _configured_policy_retriever(configured_database_url)
+        configured_policy_retriever = _configured_policy_retriever(configured_database_url, settings)
     configured_commerce_repository = (
         commerce_repository
         if commerce_repository is not None
@@ -462,6 +476,7 @@ def create_app(
     if production_environment and (
         settings.policy_retrieval.casefold() != "semantic"
         or not isinstance(configured_policy_retriever, PgVectorPolicyRetriever)
+        or not configured_policy_retriever.managed_only
     ):
         raise ValueError(
             "production requires managed PostgreSQL policy retrieval; "
@@ -662,10 +677,12 @@ def create_app(
         # protected knowledge-management surface.  This preserves the API's
         # 401 contract even when an unauthenticated caller sends malformed
         # mutation input, without revealing policy details.
-        if path.startswith("/api/v1/knowledge/policies") and _bearer_token(
-            request.headers.get("Authorization")
-        ) is None:
-            return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+        if path.startswith("/api/v1/knowledge/policies") or path == "/api/v1/knowledge/playground":
+            actor = _actor_for_request(request)
+            if actor is None:
+                return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+            if path == "/api/v1/knowledge/playground" and actor.role != "merchant_admin":
+                return _error(403, "forbidden", "Policy preview requires a merchant administrator.")
         if path.endswith("/auth/demo-login") and any(
             error.get("loc", ())[-1:] == ("demo_actor_id",) for error in errors
         ):
@@ -809,6 +826,90 @@ def create_app(
         except ForbiddenOperation as exc:
             return _error(403, "forbidden", str(exc))
 
+    @router.post("/knowledge/playground", response_model=PolicyPreviewResponse)
+    async def preview_policy_answer(
+        request: PolicyPreviewRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        actor = current_actor(authorization)
+        if actor is None:
+            return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+        if actor.role != "merchant_admin":
+            return _error(403, "forbidden", "Policy preview requires a merchant administrator.")
+        # A preview never calls a model or writes conversation/customer state.
+        # Use the configured retrieval path, not a separate search pipeline.
+        result = answer_from_published_policy(
+            request.query,
+            audience="customer",
+            corpus=() if production_environment or configured_policy_retriever is not None else get_policy_corpus(),
+            policy_retriever=configured_policy_retriever,
+            response_provider=None,
+            top_k=3,
+        )
+        evidence = result.evidence
+        safe = all(
+            item.status == "published" and item.visibility == "public" and item.is_active
+            for item in evidence
+        )
+        # Production previews must be backed by the active managed version,
+        # even if an existing legacy embedding has a high score.
+        if production_environment and safe:
+            try:
+                for item in evidence:
+                    version = service.policy_repository.get(
+                        item.document_id, item.document_version
+                    )
+                    if not (
+                        version
+                        and version.state == "PUBLISHED"
+                        and version.is_active
+                        and version.index_state == "READY"
+                        and version.visibility == "public"
+                        and version.release_id == item.release_id
+                        and any(
+                            section.section == item.section and section.text == item.text
+                            for section in version.sections
+                        )
+                    ):
+                        safe = False
+                        break
+            except SQLAlchemyError:
+                safe = False
+        if not (safe and result.grounded and evidence and result.answer is not None):
+            return PolicyPreviewResponse(
+                answer=None, evidence=[], grounded=False, needs_handoff=True,
+                retrieval_mode=result.retrieval_mode, citation_ids=[],
+            )
+        return PolicyPreviewResponse(
+            answer=result.answer, evidence=evidence, grounded=True,
+            needs_handoff=False, retrieval_mode=result.retrieval_mode,
+            citation_ids=result.citation_ids,
+        )
+
+    @router.get("/knowledge/evaluation-report")
+    async def evaluation_report(authorization: str | None = Header(default=None)):
+        actor = current_actor(authorization)
+        if actor is None:
+            return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+        if actor.role != "merchant_admin":
+            return _error(403, "forbidden", "Evaluation results require a merchant administrator.")
+        from pathlib import Path
+        from backend.app.rag.evaluation_report import validate_snapshot_json, snapshot_is_current
+
+        path = Path(__file__).resolve().parents[1] / "rag" / "evaluation_snapshot.json"
+        try:
+            raw = path.read_bytes()
+            if len(raw) > 100_000:
+                raise ValueError("oversized report")
+            snapshot = validate_snapshot_json(raw)
+            current = snapshot_is_current(snapshot)
+        except (OSError, ValueError):
+            return {"status": "unavailable", "report": None}
+        return {
+            "status": "current" if current else "historical",
+            "report": snapshot.model_dump(mode="json"),
+        }
+
     @router.get("/knowledge/policies", response_model=PolicyListResponse)
     async def list_knowledge_policies(
         q: str | None = Query(default=None, max_length=200),
@@ -821,7 +922,7 @@ def create_app(
             return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
         if actor.role not in {"support_agent", "refund_approver", "merchant_admin"}:
             return _error(403, "forbidden", "knowledge access requires a staff role")
-        records = _matching_policy_records(
+        records = [] if production_environment else _matching_policy_records(
             query=q,
             status=status if status in {"draft", "unpublished", "published"} else None,
             visibility=visibility,
@@ -868,7 +969,7 @@ def create_app(
             return _error(403, "forbidden", "knowledge access requires a staff role")
         records = [
             record
-            for record in get_policy_corpus()
+            for record in (() if production_environment else get_policy_corpus())
             if record.document_id == document_id
             and (version is None or record.document_version == version)
         ]
@@ -1232,6 +1333,63 @@ def create_app(
         events = service.policy_repository.recent_audits(limit=limit)
         return PolicyAuditListResponse(events=[PolicyAuditResponse(**event.__dict__) for event in events])
 
+    @router.get("/workspace/activity", response_model=WorkspaceActivityResponse)
+    async def workspace_activity(
+        limit: int = Query(default=50, ge=1, le=100),
+        authorization: str | None = Header(default=None),
+    ):
+        actor = current_actor(authorization)
+        if actor is None:
+            return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+        try:
+            events = service.workspace_activity(actor, limit=limit)
+        except ForbiddenOperation as exc:
+            return _error(403, "forbidden", str(exc))
+        return WorkspaceActivityResponse(events=events)
+
+    @router.get("/knowledge/gaps", response_model=KnowledgeGapListResponse)
+    async def list_knowledge_gaps(
+        status: Literal["OPEN", "REVIEWING", "RESOLVED", "DISMISSED"] | None = Query(default="OPEN"),
+        limit: int = Query(default=50, ge=1, le=100),
+        authorization: str | None = Header(default=None),
+    ):
+        actor = current_actor(authorization)
+        if actor is None:
+            return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+        try:
+            gaps = service.knowledge_gaps(actor, status=status, limit=limit)
+        except ForbiddenOperation as exc:
+            return _error(403, "forbidden", str(exc))
+        return KnowledgeGapListResponse(
+            gaps=[KnowledgeGapResponse(**gap.__dict__) for gap in gaps]
+        )
+
+    @router.patch("/knowledge/gaps/{gap_id}", response_model=KnowledgeGapResponse)
+    async def update_knowledge_gap(
+        gap_id: str,
+        request: UpdateKnowledgeGapRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        actor = current_actor(authorization)
+        if actor is None:
+            return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+        try:
+            updated = service.update_knowledge_gap(
+                gap_id,
+                expected_revision=request.expected_revision,
+                status=request.status,
+                actor=actor,
+            )
+        except ForbiddenOperation as exc:
+            return _error(403, "forbidden", str(exc))
+        except ValueError as exc:
+            return _error(422, "knowledge_gap_transition_invalid", str(exc))
+        if updated is None:
+            if service.get_knowledge_gap(gap_id, actor) is None:
+                return _error(404, "knowledge_gap_not_found", "The knowledge gap was not found.")
+            return _error(409, "knowledge_gap_conflict", "The knowledge gap changed; refresh and retry.")
+        return KnowledgeGapResponse(**updated.__dict__)
+
     @router.get("/workspace/team", response_model=WorkspaceTeamResponse)
     async def workspace_team(authorization: str | None = Header(default=None)):
         actor = current_actor(authorization)
@@ -1251,7 +1409,7 @@ def create_app(
             return _error(403, "forbidden", "workspace settings require merchant_admin")
         return WorkspaceSettingsResponse(
             merchant_name="ResolveAI Demo Merchant",
-            policy_source="POLICY_CORPUS",
+            policy_source="MANAGED_POSTGRESQL" if production_environment else "POLICY_CORPUS",
             policy_retrieval_mode=(
                 "semantic" if configured_policy_retriever is not None else "lexical"
             ),
@@ -1359,6 +1517,55 @@ def create_app(
             return service.support_inbox(actor)
         except ForbiddenOperation as exc:
             return _error(403, "forbidden", str(exc))
+
+    @router.get(
+        "/support/conversations/{conversation_id}/internal-notes",
+        response_model=InternalNotesResponse,
+    )
+    async def get_internal_notes(
+        conversation_id: str, authorization: str | None = Header(default=None)
+    ):
+        actor = current_actor(authorization)
+        if actor is None:
+            return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+        try:
+            response = service.internal_notes(conversation_id, actor)
+        except ForbiddenOperation as exc:
+            return _error(403, "forbidden", str(exc))
+        if response is None:
+            return _error(
+                404,
+                "conversation_not_found",
+                "The requested conversation was not found.",
+            )
+        return response
+
+    @router.post(
+        "/support/conversations/{conversation_id}/internal-notes",
+        response_model=StaffInternalNote,
+        status_code=201,
+    )
+    async def create_internal_note(
+        conversation_id: str,
+        request: CreateInternalNoteRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        actor = current_actor(authorization)
+        if actor is None:
+            return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+        try:
+            note = service.create_internal_note(conversation_id, request, actor)
+        except ForbiddenOperation as exc:
+            return _error(403, "forbidden", str(exc))
+        except ConversationStateConflict as exc:
+            return _error(409, "conversation_state_conflict", str(exc))
+        if note is None:
+            return _error(
+                404,
+                "conversation_not_found",
+                "The requested conversation was not found.",
+            )
+        return note
 
     @router.post(
         "/support/conversations/{conversation_id}/claim",
