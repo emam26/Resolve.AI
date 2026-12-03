@@ -2,13 +2,19 @@
 
 **Phase 04 — RAG evaluation and PostgreSQL reliability**
 
-Read [04/HANDOFF.md](04/HANDOFF.md), [04/implementations/README.md](04/implementations/README.md), and [04/implementations/VALIDATION_AND_EXPERIMENTS.md](04/implementations/VALIDATION_AND_EXPERIMENTS.md). Phase 03 is implemented, pushed for review at 1afc8d3, not release-ready. Resume existing feature/terra-phase-02 and preserve the four local screenshot modifications.
+The owner has simplified the remote Git workflow to main and dev only. Start from the current origin/dev; Phase 03 is integrated and the provider startup settings fix (c7928f5) is preserved in its history. GitHub CI passed for c7928f5; broader Phase 04 verification remains outstanding.
+
+Read [04/HANDOFF.md](04/HANDOFF.md), [04/implementations/README.md](04/implementations/README.md), and [04/implementations/VALIDATION_AND_EXPERIMENTS.md](04/implementations/VALIDATION_AND_EXPERIMENTS.md).
 
 ```powershell
 git status --short
 git fetch origin
+git log -1 --oneline origin/dev
 git show origin/dev:dev/04/HANDOFF.md
-git show origin/dev:dev/04/implementations/README.md
 ```
 
-No reset/clean/stash/overwrite, cloud DB action, hosted model call, deployment or merge into main/dev. Phase 04 is a bounded local implementation and evaluation run, with actual source patches. Feature-branch publishing only with explicit owner launch authorization. Deliver dev/04/RESULTS.md and reviewed commits; the remote lead reviews and authors Phase 05.
+Preserve all local commits and the four modified screenshots. If the existing Terra checkout is dirty, leave it untouched and use a separate local worktree from origin/dev, with an inventory and safe reconciliation of any Phase 04 work before proceeding. No new remote feature branches. The lead owns integration into dev and the owner merges dev-to-main PRs. Terra may publish reviewed changes to dev only with explicit owner authorization and lead coordination; otherwise deliver the local commits/diffs and results to the lead.
+
+The owner has authorized deletion of obsolete remote branches. Do not delete any branch with unique remote commits, an open PR, or active local dependence; recheck origin/dev ancestry immediately before deletion. Report any unpushed local work and preserve it. Retire test and the lead settings feature branch once the old PR is closed and their tips are ancestors of dev; retire the old Terra remote branch only after local reconciliation. Do not delete local branches/worktrees.
+
+No reset/clean/stash/overwrite, cloud DB action, hosted model call, deployment or main push/merge. Deliver dev/04/RESULTS.md and reviewed commits; the remote lead reviews and authors Phase 05.

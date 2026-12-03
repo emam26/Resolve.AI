@@ -5,7 +5,7 @@ The product owner prefers to handle external/manual operations that could create
 ## Owner performs (only when a milestone actually needs it)
 - Create external service/provider accounts, obtain credentials and set local `.env` values privately.
 - Approve and perform real LLM/embedding API requests or paid external evaluations. Set spending limits in provider UI where supported.
-- Approve downloading/installing major new dependencies, GitHub remote pushes/PR merges, deployments and other external actions.
+- Approve downloading/installing major new dependencies, deployments and other external actions. The remote lead has standing authorization for direct dev commits/pushes and release PR creation; only the owner merges to main. Terra's dev publication requires explicit owner authorization and lead coordination (see dev/README.md).
 - Review UI demos, product scope changes and final milestone acceptance.
 
 ## Agents do without paid calls (within approved local milestone)

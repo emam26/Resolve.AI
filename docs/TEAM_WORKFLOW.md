@@ -26,7 +26,7 @@ These are *suggested boundaries*: adopt existing repo layout rather than imposin
 - Report only **actionable, evidenced** P0/P1/P2 findings with file locations and short fix options; say explicitly when no relevant issue found. Separate speculation from verified defect. **Do not alter files.**
 
 ## Approval / spending boundary
-Lead can implement, test locally, and fix within authorized milestone without repeated human prompts. **Human authorization required** for external paid or authenticated services, significant new packages, destructive data operations, architecture changes, remote pushes/merges, deployments and production-like credentials. See `docs/MANUAL_ACTIONS.md`.
+Lead can implement, test locally, and fix within authorized milestone without repeated human prompts. The owner has granted the remote lead standing authorization for direct development commits/pushes to dev and dev-to-main release PR creation (see dev/README.md). Terra publishing to dev requires explicit owner authorization and lead coordination. Only the owner merges releases to main. **Human authorization required** for other external paid or authenticated services, significant new packages, destructive data operations, architecture changes, deployments and production-like credentials. See `docs/MANUAL_ACTIONS.md`.
 
 ## Worker task packet fields
 Outcome; existing work to reuse; owned files; forbidden shared files; frozen APIs and example response; fixtures; minimal tests; pass criteria; non-goals; block/stop conditions; result format. `prompts/WORKER_TASK_TEMPLATE.md` is reusable.
