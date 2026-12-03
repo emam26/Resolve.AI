@@ -255,7 +255,7 @@ def test_applicability_rejects_candidate_missing_requested_condition_or_fact() -
     )
 
 
-def test_inmemory_published_stale_record_has_no_active_provenance() -> None:
+def test_inmemory_published_stale_record_is_excluded_before_ranking() -> None:
     record = _record(
         "returns-policy",
         version="v0",
@@ -274,8 +274,8 @@ def test_inmemory_published_stale_record_has_no_active_provenance() -> None:
         "return 30 days unused"
     )
 
-    assert len(candidates) == 1
-    assert candidates[0].is_active is False
+    assert candidates == []
+    assert retriever.retrieve_published_policy("return 30 days unused") == []
 
 
 def test_semantic_retrieval_accepts_the_sufficiency_threshold_boundary() -> None:
