@@ -70,3 +70,15 @@ Active phase: [02/HANDOFF.md](02/HANDOFF.md). The previous handoff is archived i
 | D04 | Hosting topology, backend/frontend deployment | Deferred by owner |
 
 The lead's implementation candidates are in [02/implementations/](02/implementations/). They are not applied to runtime source by this documentation commit. Terra may implement all authorized local milestones without per-task approval; if D01B is blocked, continue independent local work against the existing schema and clearly record the limitation. Remote publishing and production operations remain gated. Number future packages 03, 04, etc. only after phase 02 review.
+
+
+## Phase 03 — stabilization and completion (active)
+
+Phase 02 checkpoint: feature/terra-phase-02 at f148545; reviewed 1b8925e synthetic-conversation guard and report. GitHub push CI passed. Local report: 367 backend passed / 44 skipped (SQLite); browser 4/4 journey and full suite 32 passed / 1 failed / 4 skipped. Migration 11/12, service integration, preview, exporter, proxy changes remained uncommitted; remote lead cannot review their actual source yet. No PG/cloud verification. Public lexical benchmark: Recall@3 0.50, MRR 0.45, supported answer-contract accuracy 0.30, unsupported false acceptance 0 (checkpoint data, not qualified performance).
+
+- P0: preserve dirty feature worktree, checkpoint actual recovered source, finish migration/service consistency and disposable PG verification.
+- P0: managed evidence eligibility before ranking for regular/raw retrieval, exact text provenance, production managed-only catalog, preview security/functional tests.
+- P1: finish existing aggregate exporter and admin evaluation UI, honest measured RAG analysis; do not tune on protected labels or compromise safety.
+- P0: root-cause browser suite failure, final tests and complete integrated diff review; deliver phase 03 feature commits and results.
+
+Read [03/HANDOFF.md](03/HANDOFF.md). Lead patches are in [03/implementations/](03/implementations/) and are not applied/tested against the local unfinished tree. Hosting remains deferred. Do not create a replacement worktree or discard Phase 02 work. Main and release state remain unchanged.

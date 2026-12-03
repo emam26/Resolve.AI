@@ -1,0 +1,274 @@
+diff --git a/backend/app/rag/pgvector_store.py b/backend/app/rag/pgvector_store.py
+--- a/backend/app/rag/pgvector_store.py
++++ b/backend/app/rag/pgvector_store.py
+@@ -22,7 +22,7 @@
+ from sqlalchemy.engine import Engine
+ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+ 
+-from backend.app.db.policies import StoredPolicyVersion, PolicyVersionRow
++from backend.app.db.policies import PolicySectionRow, StoredPolicyVersion, PolicyVersionRow
+ 
+ from .models import PolicyAudience, PolicyEvidence, PolicyRecord
+ from .semantic import (
+@@ -82,6 +82,7 @@
+         embedding_provider: EmbeddingProvider,
+         *,
+         minimum_score: float = DEFAULT_SEMANTIC_MINIMUM_SCORE,
++        managed_only: bool = False,
+     ) -> None:
+         if not database_url.startswith(("postgresql", "postgres")):
+             raise ValueError("PgVectorPolicyRetriever requires a PostgreSQL URL")
+@@ -89,7 +90,13 @@
+         self._session_factory = sessionmaker(self._engine, expire_on_commit=False)
+         self._embedding_provider = embedding_provider
+         self._minimum_score = minimum_score
++        self._managed_only = managed_only
+ 
++    @property
++    def managed_only(self) -> bool:
++        """Whether legacy seeded rows are excluded before ranking."""
++        return self._managed_only
++
+     def retrieve_published_policy(
+         self,
+         query: str,
+@@ -143,6 +150,7 @@
+             audience=audience,
+             top_k=top_k,
+             minimum_score=minimum_score,
++            managed_only=self._managed_only,
+         )
+         with self._session_factory() as session:
+             rows = session.execute(statement).all()
+@@ -288,6 +296,7 @@
+     top_k: int = 3,
+     *,
+     minimum_score: float = DEFAULT_SEMANTIC_MINIMUM_SCORE,
++    managed_only: bool = False,
+ ):
+     """Build a parameterized, visibility-safe cosine-distance query.
+ 
+@@ -319,6 +328,23 @@
+         PolicyVersionRow.is_active.is_(True),
+         PolicyVersionRow.index_state == "READY",
+     )
++    # Enforce provenance before ORDER BY/LIMIT. Filtering the returned
++    # top-k in Python would allow legacy or stale rows to crowd out valid
++    # managed evidence. The section must still exist and match its text.
++    if managed_only:
++        current_section = (
++            select(1)
++            .where(
++                PolicySectionRow.version_id == PolicyEmbeddingRow.version_id,
++                PolicySectionRow.section == PolicyEmbeddingRow.section,
++                PolicySectionRow.text == PolicyEmbeddingRow.text,
++            )
++            .correlate(PolicyEmbeddingRow)
++            .exists()
++        )
++        eligible_policy = and_(managed_policy, current_section)
++    else:
++        eligible_policy = or_(legacy_policy, managed_policy)
+     return (
+         select(PolicyEmbeddingRow, distance)
+         .outerjoin(
+@@ -328,7 +354,7 @@
+         .where(
+             PolicyEmbeddingRow.status == "published",
+             visibility_filter,
+-            or_(legacy_policy, managed_policy),
++            eligible_policy,
+             distance <= maximum_distance,
+         )
+         .order_by(
+diff --git a/backend/app/api/app.py b/backend/app/api/app.py
+--- a/backend/app/api/app.py
++++ b/backend/app/api/app.py
+@@ -138,15 +138,20 @@
+         local_files_only=True,
+     )
+     return (
+-        PgVectorPolicyRetriever(database_url, provider),
++        PgVectorPolicyRetriever(
++            database_url, provider,
++            managed_only=settings.environment.casefold() == "production",
++        ),
+         ManagedPolicyIndexUpdater(database_url, provider),
+     )
+ 
+ 
+-def _configured_policy_retriever(database_url: str) -> PolicyRetriever | None:
+-    """Opt into local semantic retrieval only for an explicitly configured PG app."""
++def _configured_policy_retriever(
++    database_url: str, settings: ResolveAISettings | None = None
++) -> PolicyRetriever | None:
++    """Configure semantic retrieval using the same explicit app settings."""
+ 
+-    components = _configured_policy_components(database_url)
++    components = _configured_policy_components(database_url, settings)
+     return components[0] if components is not None else None
+ 
+ 
+@@ -448,7 +453,7 @@
+         if configured_components is not None:
+             configured_policy_retriever, configured_policy_index_updater = configured_components
+     elif configured_policy_retriever is None:
+-        configured_policy_retriever = _configured_policy_retriever(configured_database_url)
++        configured_policy_retriever = _configured_policy_retriever(configured_database_url, settings)
+     configured_commerce_repository = (
+         commerce_repository
+         if commerce_repository is not None
+@@ -462,6 +467,7 @@
+     if production_environment and (
+         settings.policy_retrieval.casefold() != "semantic"
+         or not isinstance(configured_policy_retriever, PgVectorPolicyRetriever)
++        or not configured_policy_retriever.managed_only
+     ):
+         raise ValueError(
+             "production requires managed PostgreSQL policy retrieval; "
+diff --git a/backend/app/ai/answer.py b/backend/app/ai/answer.py
+--- a/backend/app/ai/answer.py
++++ b/backend/app/ai/answer.py
+@@ -86,6 +86,10 @@
+             and record.document_version == evidence.document_version
+             and record.section == evidence.section
+             and record.release_id == evidence.release_id
++            and record.status == "published"
++            and record.visibility == evidence.visibility
++            and record.is_active
++            and record.text == evidence.text
+         ):
+             return record.answer_text or record.text
+     # This path is defensive: evidence from the retriever should always come
+diff --git a/backend/tests/rag/test_managed_policy.py b/backend/tests/rag/test_managed_policy.py
+--- a/backend/tests/rag/test_managed_policy.py
++++ b/backend/tests/rag/test_managed_policy.py
+@@ -13,7 +13,7 @@
+ from fastapi.testclient import TestClient
+ 
+ from backend.app.api import create_app
+-from backend.app.db.policies import PolicyRepository, PolicySection, PolicyVersionRow, StoredPolicyVersion
++from backend.app.db.policies import PolicyRepository, PolicySection, PolicySectionRow, PolicyVersionRow, StoredPolicyVersion
+ from backend.app.ai.answer import answer_from_published_policy
+ from backend.app.rag.fulltext import build_full_text_policy_query
+ from backend.app.rag.models import PolicyEvidence
+@@ -446,3 +446,86 @@
+         text="Shipping guidance.",
+     )
+     assert "version_id" not in evidence.model_dump(mode="json")
++
++def test_managed_only_sql_excludes_legacy_before_limit() -> None:
++    compiled = build_pgvector_policy_query(
++        _vector(), managed_only=True, top_k=1
++    ).compile(dialect=postgresql.dialect())
++    sql = str(compiled).lower()
++    assert "policy_embeddings.version_id is not null" in sql
++    assert "policy_embeddings.version_id is null" not in sql
++    assert "exists" in sql
++    assert "policy_sections.text = policy_embeddings.text" in sql
++    assert sql.index("where") < sql.index("order by") < sql.index("limit")
++
++
++def test_managed_only_filters_stale_and_legacy_before_ranking(managed_postgres_engine):
++    engine = managed_postgres_engine
++    policy = _policy(
++        version_id="pv_m15_rank",
++        document_id="m15-rank-managed",
++        release_id="release_m15_rank",
++        sections=(("Shipping", "Current shipping guidance."),),
++    )
++    _insert_version(engine, policy)
++    query_vector = _vector(380)
++    valid_vector = _vector(380, 0.8)
++    valid_vector[381] = 0.6
++
++    class FixedProvider:
++        def embed(self, texts):
++            return [query_vector for _ in texts]
++
++    common = dict(
++        document_version=policy.document_version,
++        section="Shipping", status="published", visibility="public",
++    )
++    with Session(engine) as session, session.begin():
++        session.add(PolicySectionRow(
++            version_id=policy.version_id,
++            section="Shipping", text="Current shipping guidance.", position=0,
++        ))
++        session.add(PolicyEmbeddingRow(
++            **common, version_id=policy.version_id,
++            document_id=policy.document_id, release_id=policy.release_id,
++            text="Current shipping guidance.", embedding=valid_vector,
++        ))
++        # This row has a valid managed version but no corresponding section.
++        session.add(PolicyEmbeddingRow(
++            version_id=policy.version_id, document_id=policy.document_id,
++            document_version=policy.document_version, release_id=policy.release_id,
++            section="Removed section", status="published", visibility="public",
++            text="Obsolete shipping guidance.", embedding=query_vector,
++        ))
++        for n in range(4):
++            session.add(PolicyEmbeddingRow(
++                **common, version_id=None, document_id=f"m15-rank-legacy-{n}",
++                release_id=f"release_m15_rank_legacy_{n}",
++                text="Bundled shipping guidance.", embedding=query_vector,
++            ))
++    retriever = PgVectorPolicyRetriever(
++        engine.url.render_as_string(hide_password=False),
++        FixedProvider(), managed_only=True,
++    )
++    try:
++        for retrieve in (
++            retriever.retrieve_published_policy,
++            retriever.retrieve_published_policy_candidates,
++        ):
++            evidence = retrieve("shipping", top_k=1)
++            assert len(evidence) == 1
++            assert evidence[0].document_id == policy.document_id
++            assert evidence[0].text == "Current shipping guidance."
++        # A still-existing section with mismatched text is also ineligible.
++        with Session(engine) as session, session.begin():
++            session.execute(update(PolicySectionRow).where(
++                PolicySectionRow.version_id == policy.version_id
++            ).values(text="New authoritative shipping guidance."))
++        for retrieve in (
++            retriever.retrieve_published_policy,
++            retriever.retrieve_published_policy_candidates,
++        ):
++            evidence = retrieve("shipping", top_k=3)
++            assert all(not item.document_id.startswith("m15-rank-") for item in evidence)
++    finally:
++        retriever.close()
+diff --git a/backend/tests/ai/test_answer.py b/backend/tests/ai/test_answer.py
+--- a/backend/tests/ai/test_answer.py
++++ b/backend/tests/ai/test_answer.py
+@@ -503,3 +503,29 @@
+     assert staff_refund.grounded is True
+     assert staff_refund.evidence[0].document_id == "refund-review-policy"
+     assert staff_refund.evidence[0].visibility == "internal"
++
++def test_template_requires_exact_retrieved_policy_text():
++    record = next(
++        item for item in POLICY_CORPUS
++        if item.document_id == "delivery-policy"
++        and item.document_version == "v2"
++        and item.section == "Delayed shipments"
++    )
++    evidence = PolicyEvidence(
++        document_id=record.document_id,
++        document_version=record.document_version,
++        section=record.section,
++        release_id=record.release_id,
++        visibility="public",
++        score=1.0,
++        text="Contact support to receive a tracking investigation reference.",
++        status="published",
++        is_active=True,
++    )
++    result = answer_from_published_policy(
++        "shipment delayed", policy_retriever=RecordingPolicyRetriever([evidence])
++    )
++    assert result.grounded
++    assert result.answer == evidence.text
++    assert result.citation_ids == ["evidence-1"]
++    assert result.evidence == [evidence]
