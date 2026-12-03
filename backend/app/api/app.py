@@ -20,11 +20,14 @@ from backend.app.contracts import (
     ActorSummary,
     ConversationSummary,
     CreateConversationRequest,
+    CreateInternalNoteRequest,
     CreateRefundRequest,
     DemoLoginRequest,
     DemoLoginResponse,
     ErrorResponse,
     OrderSummary,
+    InternalNotesResponse,
+    StaffInternalNote,
     RefundListResponse,
     RefundSummary,
     SupportConversationSummary,
@@ -81,6 +84,10 @@ from backend.app.services.policy_management import PolicyManagementService
 from backend.app.api.staff_models import (
     CreatePolicyRequest,
     EditPolicyRequest,
+    KnowledgeGapListResponse,
+    KnowledgeGapResponse,
+    UpdateKnowledgeGapRequest,
+    WorkspaceActivityResponse,
     OperationsSummaryResponse,
     PolicyAuditListResponse,
     PolicyAuditResponse,
@@ -1326,6 +1333,63 @@ def create_app(
         events = service.policy_repository.recent_audits(limit=limit)
         return PolicyAuditListResponse(events=[PolicyAuditResponse(**event.__dict__) for event in events])
 
+    @router.get("/workspace/activity", response_model=WorkspaceActivityResponse)
+    async def workspace_activity(
+        limit: int = Query(default=50, ge=1, le=100),
+        authorization: str | None = Header(default=None),
+    ):
+        actor = current_actor(authorization)
+        if actor is None:
+            return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+        try:
+            events = service.workspace_activity(actor, limit=limit)
+        except ForbiddenOperation as exc:
+            return _error(403, "forbidden", str(exc))
+        return WorkspaceActivityResponse(events=events)
+
+    @router.get("/knowledge/gaps", response_model=KnowledgeGapListResponse)
+    async def list_knowledge_gaps(
+        status: Literal["OPEN", "REVIEWING", "RESOLVED", "DISMISSED"] | None = Query(default="OPEN"),
+        limit: int = Query(default=50, ge=1, le=100),
+        authorization: str | None = Header(default=None),
+    ):
+        actor = current_actor(authorization)
+        if actor is None:
+            return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+        try:
+            gaps = service.knowledge_gaps(actor, status=status, limit=limit)
+        except ForbiddenOperation as exc:
+            return _error(403, "forbidden", str(exc))
+        return KnowledgeGapListResponse(
+            gaps=[KnowledgeGapResponse(**gap.__dict__) for gap in gaps]
+        )
+
+    @router.patch("/knowledge/gaps/{gap_id}", response_model=KnowledgeGapResponse)
+    async def update_knowledge_gap(
+        gap_id: str,
+        request: UpdateKnowledgeGapRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        actor = current_actor(authorization)
+        if actor is None:
+            return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+        try:
+            updated = service.update_knowledge_gap(
+                gap_id,
+                expected_revision=request.expected_revision,
+                status=request.status,
+                actor=actor,
+            )
+        except ForbiddenOperation as exc:
+            return _error(403, "forbidden", str(exc))
+        except ValueError as exc:
+            return _error(422, "knowledge_gap_transition_invalid", str(exc))
+        if updated is None:
+            if service.get_knowledge_gap(gap_id, actor) is None:
+                return _error(404, "knowledge_gap_not_found", "The knowledge gap was not found.")
+            return _error(409, "knowledge_gap_conflict", "The knowledge gap changed; refresh and retry.")
+        return KnowledgeGapResponse(**updated.__dict__)
+
     @router.get("/workspace/team", response_model=WorkspaceTeamResponse)
     async def workspace_team(authorization: str | None = Header(default=None)):
         actor = current_actor(authorization)
@@ -1453,6 +1517,55 @@ def create_app(
             return service.support_inbox(actor)
         except ForbiddenOperation as exc:
             return _error(403, "forbidden", str(exc))
+
+    @router.get(
+        "/support/conversations/{conversation_id}/internal-notes",
+        response_model=InternalNotesResponse,
+    )
+    async def get_internal_notes(
+        conversation_id: str, authorization: str | None = Header(default=None)
+    ):
+        actor = current_actor(authorization)
+        if actor is None:
+            return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+        try:
+            response = service.internal_notes(conversation_id, actor)
+        except ForbiddenOperation as exc:
+            return _error(403, "forbidden", str(exc))
+        if response is None:
+            return _error(
+                404,
+                "conversation_not_found",
+                "The requested conversation was not found.",
+            )
+        return response
+
+    @router.post(
+        "/support/conversations/{conversation_id}/internal-notes",
+        response_model=StaffInternalNote,
+        status_code=201,
+    )
+    async def create_internal_note(
+        conversation_id: str,
+        request: CreateInternalNoteRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        actor = current_actor(authorization)
+        if actor is None:
+            return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+        try:
+            note = service.create_internal_note(conversation_id, request, actor)
+        except ForbiddenOperation as exc:
+            return _error(403, "forbidden", str(exc))
+        except ConversationStateConflict as exc:
+            return _error(409, "conversation_state_conflict", str(exc))
+        if note is None:
+            return _error(
+                404,
+                "conversation_not_found",
+                "The requested conversation was not found.",
+            )
+        return note
 
     @router.post(
         "/support/conversations/{conversation_id}/claim",

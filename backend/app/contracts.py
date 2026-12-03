@@ -7,7 +7,7 @@ freeze the JSON contract before the FastAPI and persistence layers are added.
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 ActorRole = Literal["customer", "support_agent", "refund_approver", "merchant_admin"]
@@ -91,6 +91,17 @@ class SupportInboxResponse(ContractModel):
     conversations: list[SupportConversationSummary]
 
 
+class StaffInternalNote(ContractModel):
+    note_id: str
+    author_staff_id: str
+    content: str
+    created_at: datetime
+
+
+class InternalNotesResponse(ContractModel):
+    notes: list[StaffInternalNote]
+
+
 class CreateRefundRequest(ContractModel):
     amount_cents: int = Field(gt=0)
     reason: str = Field(min_length=1)
@@ -115,6 +126,17 @@ class RefundListResponse(ContractModel):
 
 class AppendMessageRequest(ContractModel):
     content: str = Field(min_length=1)
+
+
+class CreateInternalNoteRequest(ContractModel):
+    content: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("content")
+    @classmethod
+    def content_must_not_be_whitespace(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("content must not be blank")
+        return value
 
 
 class AppendMessageResponse(ContractModel):

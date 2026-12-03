@@ -74,6 +74,27 @@ def test_postgres_conversation_persists_across_service_restart(postgres_url: str
     assert restored.json()["messages"][0]["content"] == "moon cheese logistics"
 
 
+def test_postgres_internal_notes_persist_and_remain_staff_only(postgres_url: str) -> None:
+    first = TestClient(create_app(database_url=postgres_url))
+    customer = _login(first, "customer_001")
+    support = _login(first, "support_001")
+    conversation_id = _conversation(first, customer)
+    assert first.post(f"/api/v1/conversations/{conversation_id}/handoff", headers=_headers(customer)).status_code == 200
+    assert first.post(f"/api/v1/support/conversations/{conversation_id}/claim", headers=_headers(support)).status_code == 200
+    path = f"/api/v1/support/conversations/{conversation_id}/internal-notes"
+    created = first.post(path, headers=_headers(support), json={"content": "Synthetic staff-only note"})
+    assert created.status_code == 201
+    second = TestClient(create_app(database_url=postgres_url))
+    second_support = _login(second, "support_001")
+    result = second.get(path, headers=_headers(second_support))
+    assert result.status_code == 200
+    assert any(note["note_id"] == created.json()["note_id"] for note in result.json()["notes"])
+    second_customer = _login(second, "customer_001")
+    assert second.get(path, headers=_headers(second_customer)).status_code == 403
+    assert "Synthetic staff-only note" not in second.get(
+        f"/api/v1/conversations/{conversation_id}", headers=_headers(second_customer)).text
+
+
 def test_postgres_customer_append_is_rejected_when_resolution_wins(
     postgres_url: str, monkeypatch
 ) -> None:

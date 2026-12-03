@@ -160,6 +160,44 @@ class PolicyAuditListResponse(StaffModel):
     events: list[PolicyAuditResponse]
 
 
+class WorkspaceActivityEvent(StaffModel):
+    event_id: str
+    action: str
+    actor_id: str
+    actor_role: str
+    subject_type: str
+    subject_id: str
+    conversation_id: str | None
+    order_id: str | None
+    created_at: datetime
+
+
+class WorkspaceActivityResponse(StaffModel):
+    events: list[WorkspaceActivityEvent]
+
+
+class KnowledgeGapResponse(StaffModel):
+    gap_id: str
+    conversation_id: str
+    message_id: str
+    customer_question: str
+    reason_code: Literal["insufficient_published_policy"]
+    status: Literal["OPEN", "REVIEWING", "RESOLVED", "DISMISSED"]
+    revision: int = Field(ge=1)
+    reviewed_by: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class KnowledgeGapListResponse(StaffModel):
+    gaps: list[KnowledgeGapResponse]
+
+
+class UpdateKnowledgeGapRequest(StaffModel):
+    expected_revision: int = Field(ge=1)
+    status: Literal["REVIEWING", "RESOLVED", "DISMISSED"]
+
+
 class WorkspaceTeamResponse(StaffModel):
     team: list[ActorSummary]
 
