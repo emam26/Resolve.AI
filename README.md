@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/design/app-icon-192.png" alt="ResolveAI" width="72" />
+  <img src="docs/design/resolveai-mark.png" alt="ResolveAI" width="128" />
 </p>
 
 <p align="center"><strong>Support that remembers.</strong></p>

@@ -1,23 +1,13 @@
 # GitHub README logo
 
-The finalized asset set currently includes the dark-surface lockup below. The
-light lockup and social preview listed in the broader brand guidelines were not
-supplied in this workspace, so this snippet uses only an asset that exists.
-
-Paste this at the top of the repository's root `README.md`. GitHub swaps the light and dark lockups to match the viewer's theme. Both are outlined SVGs, so they render without fonts.
+The repository README uses the owner-supplied ResolveAI mark, optimized for a compact transparent PNG. The mark is cropped to remove excess transparent margins, resized to 256 × 256 pixels and displayed at 128 px wide. The original logo's shapes and brand colors are retained; the README asset uses an optimized PNG palette.
 
 ```html
 <p align="center">
-  <img alt="ResolveAI" src="docs/design/resolveai-logo-dark.svg" height="48">
+  <img src="docs/design/resolveai-mark.png" alt="ResolveAI" width="128" />
 </p>
 
 <p align="center"><strong>Support that remembers.</strong></p>
 ```
 
-Notes
-
-- The path is relative to the repository root. If the README lives elsewhere,
-  adjust it.
-- Height 48 px suits a README header; the lockup is vector and scales cleanly. Keep it at 24 px or taller.
-- A social preview is not included until the finalized image asset is supplied.
-- Social preview: upload `social-preview.png` under Repository → Settings → General → Social preview. It is 1200 × 630 and about 30 KB, well under GitHub's 1 MB limit.
+The path is relative to the repository root. This is a README-only update; the existing application icons, lockups, favicons and frontend branding are unchanged. A repository social preview is separate from the README logo and is not included in this update.
