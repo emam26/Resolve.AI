@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from threading import Barrier
 import json
 
 import httpx
@@ -17,6 +19,7 @@ from backend.app.ai.model_control import (
     ModelRegistry,
     QualificationEvidence,
     QuotaLedger,
+    RouteRequest,
 )
 from backend.app.ai.provider_adapters import (
     CloudflareWorkersAIPolicyAnswerProvider,
@@ -535,3 +538,374 @@ def json_text(value: Mapping[str, object]) -> str:
     import json
 
     return json.dumps(value, separators=(",", ":"))
+
+
+def _synthetic_failover_fixture(
+    failure, *, qualify_backup=True, mode="customer", clock=None, elapsed=0,
+    include_openrouter=False, gemini_failure=None,
+):
+    """Use the real registry/ledger, with exclusively mocked HTTP."""
+    registry, ledger = ModelRegistry(), QuotaLedger()
+    models = [
+        ModelDescriptor(
+            provider=provider,
+            model_id=model_id,
+            capabilities=frozenset({"structured_outputs", "text"}),
+            structured_output_supported=True,
+            free_eligible=True,
+            privacy_eligible=True,
+            quota_scope=f"{provider}:{model_id}",
+        )
+        for provider, model_id in [
+            ("groq", "primary"),
+            ("groq", "same-account"),
+            ("gemini", "alternate"),
+        ] + ([("openrouter", "final-backup")] if include_openrouter else [])
+    ]
+    registry.upsert_discovered(models)
+    for i, model in enumerate(models):
+        if i != 2 or qualify_backup:
+            registry.admit(
+                model.model_key, model,
+                QualificationEvidence(1, (0.99, 0.98, 0.93, 1.0)[i], 1, 1, 0, 0, 50, "mock-failover"),
+            )
+            registry.activate(model.model_key)
+        ledger.configure_scope(
+            model.quota_scope, provider=model.provider, request_limit=10,
+            token_limit=30_000, concurrency_limit=1,
+            reset_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        )
+    for provider in (("groq", "gemini", "openrouter") if include_openrouter else ("groq", "gemini")):
+        ledger.configure_scope(
+            f"account:{provider}", provider=provider, request_limit=10,
+            token_limit=30_000, concurrency_limit=1,
+            reset_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        )
+    calls, timeouts = [], []
+
+    def groq(request):
+        model = json.loads(request.read())["model"]
+        calls.append(model)
+        timeouts.append(request.extensions["timeout"]["read"])
+        if model != "primary":
+            pytest.fail("fallback must not repeat the failed provider account")
+        if clock is not None:
+            clock[0] += elapsed
+        if failure == "cancelled":
+            from backend.app.ai.gateway_transport import GatewayClientDisconnected
+            raise GatewayClientDisconnected("synthetic disconnect")
+        if failure == "timeout":
+            raise httpx.ReadTimeout("synthetic timeout", request=request)
+        if failure == "network":
+            raise httpx.ConnectError("synthetic connection failure", request=request)
+        if failure == "malformed":
+            return httpx.Response(200, json={"choices": []}, request=request)
+        return httpx.Response(
+            failure, headers={"Retry-After": "90"}, json={}, request=request
+        )
+
+    def gemini(request):
+        calls.append("alternate")
+        timeouts.append(request.extensions["timeout"]["read"])
+        if gemini_failure is not None:
+            return httpx.Response(gemini_failure, headers={"Retry-After": "90"}, json={}, request=request)
+        return httpx.Response(
+            200, request=request,
+            json={
+                "candidates": [{"content": {"parts": [{"text": json.dumps(EXPECTED)}]}}],
+                "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 8, "totalTokenCount": 18},
+            },
+        )
+
+    def openrouter(request):
+        calls.append("final-backup")
+        timeouts.append(request.extensions["timeout"]["read"])
+        return httpx.Response(
+            200, request=request,
+            json={"choices": [{"message": {"content": json.dumps(EXPECTED)}}],
+                  "usage": {"total_tokens": 19}},
+        )
+
+    clients = (_client(groq), _client(gemini))
+    if include_openrouter:
+        clients += (_client(openrouter),)
+    configured = {}
+    for model in models:
+        if model.provider == "groq":
+            adapter = OpenAICompatiblePolicyAnswerProvider(
+                "groq", model.model_id, "synthetic-key", client=clients[0]
+            )
+        elif model.provider == "gemini":
+            adapter = GeminiPolicyAnswerProvider(model.model_id, "synthetic-key", client=clients[1])
+        else:
+            adapter = OpenAICompatiblePolicyAnswerProvider(
+                "openrouter", model.model_id, "synthetic-key", client=clients[2]
+            )
+        configured[model.model_key] = adapter
+    router = AdaptiveModelRouter(registry, ledger, account_scope_prefix="account:")
+    scope = None
+    if mode == "evaluation":
+        scope = ledger.configure_experiment(
+            "mock-failover", request_limit=3, token_limit=20_000, concurrency_limit=1,
+            reset_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        )
+    provider = RoutedPolicyAnswerProvider(
+        router, configured,
+        max_attempts=(3 if include_openrouter else 2) if mode == "customer" else 1,
+        total_budget_seconds=4 if mode == "customer" else None,
+        execution_mode=mode, experiment_scope_key=scope,
+        provider_order=("groq", "gemini", "openrouter") if include_openrouter else (),
+    )
+    return provider, registry, ledger, router, calls, timeouts, clients
+
+
+@pytest.mark.parametrize("failure", [429, 503, "timeout", "network"])
+def test_customer_failover_reserves_each_provider_separately(failure) -> None:
+    provider, registry, ledger, _, calls, _, clients = _synthetic_failover_fixture(failure)
+    try:
+        assert provider.generate(PROMPT) == EXPECTED
+        assert calls == ["primary", "alternate"]
+        assert provider.last_model_key == "gemini:alternate"
+        assert provider.last_usage.accounted_tokens == 18
+        primary = ledger.snapshot("account:groq")
+        alternate = ledger.snapshot("account:gemini")
+        assert primary.requests_used == alternate.requests_used == 1
+        assert primary.in_flight == alternate.in_flight == 0
+        assert primary.tokens_used >= 256
+        assert alternate.tokens_used == 18
+        assert ledger.snapshot("groq:same-account").requests_used == 0
+        if failure == 429:
+            assert registry.get("groq:primary").health_state == "RATE_LIMITED"
+            assert provider.generate(PROMPT) == EXPECTED
+            assert calls == ["primary", "alternate", "alternate"]
+    finally:
+        for client in clients:
+            client.close()
+
+
+@pytest.mark.parametrize("failure", [401, "malformed", 400])
+def test_customer_does_not_failover_nontransient_errors(failure) -> None:
+    provider, _, ledger, _, calls, _, clients = _synthetic_failover_fixture(failure)
+    try:
+        with pytest.raises(ProviderRequestError):
+            provider.generate(PROMPT)
+        assert calls == ["primary"]
+        assert ledger.snapshot("account:gemini").requests_used == 0
+    finally:
+        for client in clients:
+            client.close()
+
+
+def test_customer_does_not_dispatch_unqualified_backup() -> None:
+    provider, _, ledger, _, calls, _, clients = _synthetic_failover_fixture(429, qualify_backup=False)
+    try:
+        with pytest.raises(ProviderRequestError, match="rate_limited"):
+            provider.generate(PROMPT)
+        assert calls == ["primary"]
+        assert ledger.snapshot("account:gemini").requests_used == 0
+    finally:
+        for client in clients:
+            client.close()
+
+
+def test_evaluation_never_automatically_fails_over() -> None:
+    provider, _, ledger, router, calls, _, clients = _synthetic_failover_fixture(429, mode="evaluation")
+    try:
+        with pytest.raises(ProviderConfigurationError, match="alternate attempt"):
+            RoutedPolicyAnswerProvider(
+                router, {}, execution_mode="evaluation",
+                experiment_scope_key="experiment:mock-failover", max_attempts=2,
+            )
+        with pytest.raises(ProviderRequestError, match="rate_limited"):
+            provider.generate(PROMPT.model_copy(update={"execution_scope": "synthetic_evaluation"}))
+        assert calls == ["primary"]
+        assert ledger.snapshot("account:gemini").requests_used == 0
+    finally:
+        for client in clients:
+            client.close()
+
+
+@pytest.mark.parametrize("elapsed,expected_calls", [(2.5, ["primary", "alternate"]), (4.1, ["primary"])])
+def test_customer_failover_uses_remaining_dispatch_budget(monkeypatch, elapsed, expected_calls) -> None:
+    from backend.app.ai import provider_adapters
+
+    clock = [100.0]
+    monkeypatch.setattr(provider_adapters, "perf_counter", lambda: clock[0])
+    provider, _, ledger, _, calls, timeouts, clients = _synthetic_failover_fixture(
+        429, clock=clock, elapsed=elapsed
+    )
+    try:
+        if elapsed < 4:
+            assert provider.generate(PROMPT) == EXPECTED
+            assert timeouts == pytest.approx([2.0, 1.5])
+        else:
+            with pytest.raises(ProviderRequestError, match="rate_limited"):
+                provider.generate(PROMPT)
+            assert ledger.snapshot("account:gemini").requests_used == 0
+        assert calls == expected_calls
+    finally:
+        for client in clients:
+            client.close()
+
+
+def test_router_only_selects_configured_model_keys() -> None:
+    _, _, ledger, router, calls, _, clients = _synthetic_failover_fixture(429)
+    try:
+        decision = router.select(RouteRequest(
+            estimated_tokens=256, allowed_model_keys=frozenset({"gemini:alternate"})
+        ))
+        assert decision is not None and decision.model_key == "gemini:alternate"
+        assert ledger.snapshot("account:groq").requests_used == 0
+        router.release_undispatched(decision)
+        assert calls == []
+    finally:
+        for client in clients:
+            client.close()
+
+
+def test_http_adapter_usage_is_isolated_across_worker_threads() -> None:
+    barrier = Barrier(2, timeout=5)
+
+    def handler(request):
+        query = json.loads(json.loads(request.read())["messages"][1]["content"])["query"]
+        count = 17 if query == "first" else 37
+        return httpx.Response(
+            200, request=request,
+            json={"choices": [{"message": {"content": json.dumps(EXPECTED)}}],
+                  "usage": {"total_tokens": count}},
+            headers={"X-RateLimit-Remaining": str(count)},
+        )
+
+    with _client(handler) as client:
+        adapter = OpenAICompatiblePolicyAnswerProvider(
+            "groq", "mock-model", "synthetic-key", client=client
+        )
+
+        def run(query):
+            adapter.generate(PROMPT.model_copy(update={"query": query}))
+            barrier.wait()
+            return adapter.last_usage.accounted_tokens, adapter.last_rate_limits.requests_remaining
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert list(pool.map(run, ["first", "second"])) == [(17, 17), (37, 37)]
+
+
+def test_customer_tries_openrouter_after_two_fast_rate_limits() -> None:
+    provider, registry, ledger, _, calls, _, clients = _synthetic_failover_fixture(
+        429, include_openrouter=True, gemini_failure=429
+    )
+    try:
+        assert provider.generate(PROMPT) == EXPECTED
+        assert calls == ["primary", "alternate", "final-backup"]
+        assert provider.last_model_key == "openrouter:final-backup"
+        for name in ("groq", "gemini", "openrouter"):
+            account = ledger.snapshot(f"account:{name}")
+            assert account.requests_used == 1
+            assert account.in_flight == 0
+        assert registry.get("groq:primary").health_state == "RATE_LIMITED"
+        assert registry.get("gemini:alternate").health_state == "RATE_LIMITED"
+        assert provider.generate(PROMPT) == EXPECTED
+        assert calls == ["primary", "alternate", "final-backup", "final-backup"]
+    finally:
+        for client in clients:
+            client.close()
+
+
+def test_customer_skips_unqualified_gemini_and_uses_openrouter() -> None:
+    provider, _, ledger, _, calls, _, clients = _synthetic_failover_fixture(
+        429, qualify_backup=False, include_openrouter=True
+    )
+    try:
+        assert provider.generate(PROMPT) == EXPECTED
+        assert calls == ["primary", "final-backup"]
+        assert ledger.snapshot("account:gemini").requests_used == 0
+    finally:
+        for client in clients:
+            client.close()
+
+
+def test_three_provider_attempts_require_shared_budget() -> None:
+    with pytest.raises(ProviderConfigurationError, match="shared time budget"):
+        RoutedPolicyAnswerProvider(None, {}, max_attempts=3)
+
+
+def test_grounded_public_cache_reuses_only_current_eligible_faq() -> None:
+    registry, ledger = ModelRegistry(), QuotaLedger()
+    model = ModelDescriptor(
+        provider="groq", model_id="cache-model",
+        capabilities=frozenset({"structured_outputs", "text"}),
+        structured_output_supported=True, free_eligible=True, privacy_eligible=True,
+        quota_scope="groq:cache-model",
+    )
+    registry.upsert_discovered([model])
+    registry.admit(
+        model.model_key, model, QualificationEvidence(1, 0.95, 1, 1, 0, 0, 50, "cache-v1")
+    )
+    registry.activate(model.model_key)
+    ledger.configure_scope(
+        model.quota_scope, provider="groq", request_limit=10, token_limit=30000,
+        concurrency_limit=1, reset_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+    question = "What should I do if my shipment is delayed?"
+    evidence = EVIDENCE.model_copy(update={"is_active": True})
+    authorized = [AuthorizedPolicyEvidence(
+        citation_id="evidence-1", evidence=evidence, answer_text=EXPECTED["answer"]
+    )]
+    prompt = PROMPT.model_copy(update={"query": question, "evidence": authorized})
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, request=request, json={
+            "choices": [{"message": {"content": json.dumps(EXPECTED)}}],
+            "usage": {"total_tokens": 12},
+        })
+
+    with _client(handler) as client:
+        adapter = OpenAICompatiblePolicyAnswerProvider("groq", model.model_id, "synthetic-key", client=client)
+        provider = RoutedPolicyAnswerProvider(
+            AdaptiveModelRouter(registry, ledger),
+            {model.model_key: adapter}, enable_public_cache=True,
+        )
+        for _ in range(2):
+            assert provider.generate_grounded(
+                prompt, authorized, original_query=question, cache_allowed=True
+            ).model_dump() == EXPECTED
+        assert len(calls) == 1
+        changed = [authorized[0].model_copy(update={
+            "evidence": evidence.model_copy(update={"document_version": "v2", "release_id": "release-2"})
+        })]
+        assert provider.generate_grounded(
+            prompt.model_copy(update={"evidence": changed}), changed,
+            original_query=question, cache_allowed=True,
+        ).model_dump() == EXPECTED
+        assert len(calls) == 2
+        provider.generate_grounded(prompt, authorized, original_query=question, cache_allowed=False)
+        assert len(calls) == 3
+        metrics = provider.monitoring_snapshot()["runtime"]
+        assert metrics["attempts"] == 3
+        assert metrics["requests"] == 4
+        assert metrics["cache_hit"] == 1
+        assert metrics["cache_miss"] == 2
+        assert metrics["cache_bypass"] == 1
+        assert metrics["accounted_tokens"] == 36
+        assert "synthetic-key" not in json.dumps(metrics)
+        assert question not in json.dumps(metrics)
+
+
+def test_disconnect_does_not_fail_over_or_mark_provider_unhealthy() -> None:
+    provider, registry, ledger, _, calls, _, clients = _synthetic_failover_fixture(
+        "cancelled", include_openrouter=True
+    )
+    try:
+        with pytest.raises(ProviderRequestError, match="cancelled"):
+            provider.generate(PROMPT)
+        assert calls == ["primary"]
+        assert registry.get("groq:primary").health_state == "HEALTHY"
+        assert ledger.snapshot("account:groq").tokens_used >= 256
+        assert ledger.snapshot("account:groq").in_flight == 0
+        assert ledger.snapshot("account:gemini").requests_used == 0
+        assert provider.monitoring_snapshot()["runtime"]["providers"]["groq"]["cancelled"] == 1
+    finally:
+        for client in clients:
+            client.close()

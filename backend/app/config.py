@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
@@ -197,6 +197,24 @@ class ResolveAISettings(BaseSettings):
         gt=0,
         le=300,
         validation_alias="RESOLVEAI_PROVIDER_TIMEOUT_SECONDS",
+    )
+    customer_provider_limits_json: str = Field(
+        default="{}",
+        validation_alias="RESOLVEAI_CUSTOMER_PROVIDER_LIMITS_JSON",
+    )
+    customer_llm_provider_order: str = Field(
+        default="groq,gemini,openrouter",
+        validation_alias="RESOLVEAI_CUSTOMER_LLM_PROVIDER_ORDER",
+    )
+    customer_llm_public_cache_enabled: bool = Field(
+        default=True,
+        validation_alias="RESOLVEAI_CUSTOMER_LLM_PUBLIC_CACHE_ENABLED",
+    )
+    customer_llm_budget_seconds: float = Field(
+        default=4.0,
+        ge=0.5,
+        le=15.0,
+        validation_alias="RESOLVEAI_CUSTOMER_LLM_BUDGET_SECONDS",
     )
     provider_max_concurrency: int = Field(
         default=1,
@@ -419,6 +437,43 @@ class ResolveAISettings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @field_validator("customer_provider_limits_json")
+    @classmethod
+    def _validate_customer_provider_limits(cls, value: str) -> str:
+        try:
+            limits = json.loads(value)
+        except (TypeError, ValueError):
+            raise ValueError("invalid customer provider limits JSON") from None
+        fields = {"rpm", "tpm", "rpd", "tpd", "concurrency"}
+        if not isinstance(limits, dict):
+            raise ValueError("customer provider limits must be an object")
+        for provider, entry in limits.items():
+            if (
+                provider not in get_args(ProviderName)
+                or not isinstance(entry, dict)
+                or set(entry) != fields
+                or any(type(v) is not int or not 0 < v <= 1_000_000_000 for v in entry.values())
+                or entry["concurrency"] > 64
+            ):
+                raise ValueError("customer provider limits require positive rpm/tpm/rpd/tpd/concurrency")
+        return json.dumps(limits, sort_keys=True, separators=(",", ":"))
+
+    def customer_provider_limits(self) -> dict[str, dict[str, int]]:
+        """Explicit owner-verified account caps; no guessed or unlimited defaults."""
+        return json.loads(self.customer_provider_limits_json)
+
+    @field_validator("customer_llm_provider_order")
+    @classmethod
+    def _validate_customer_provider_order(cls, value: str) -> str:
+        providers = tuple(item.strip().casefold() for item in value.split(","))
+        if (
+            not providers
+            or any(provider not in get_args(ProviderName) for provider in providers)
+            or len(set(providers)) != len(providers)
+        ):
+            raise ValueError("customer provider order must contain unique supported providers")
+        return ",".join(providers)
 
     @field_validator("local_policy_timeout_seconds", mode="before")
     @classmethod

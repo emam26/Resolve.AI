@@ -9,24 +9,38 @@ provider response bodies.
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import ipaddress
 import json
 import math
 from dataclasses import dataclass
+from threading import local
 from time import perf_counter
-from typing import Any, Collection, Literal, Mapping, Protocol
+from typing import Any, Collection, Literal, Mapping, Protocol, Sequence
 from urllib.parse import quote, urlsplit
 
 import httpx
+from anyio import from_thread
 
+from backend.app.ai.gateway_transport import (
+    GatewayClientDisconnected, disconnect_check, post_with_deadline,
+)
 from backend.app.ai.generation import (
+    AuthorizedPolicyEvidence,
     GeneratedPolicyAnswer,
     PolicyAnswerPrompt,
     PromptExecutionScope,
+    validate_generated_answer,
 )
+from backend.app.ai.gateway_runtime import (
+    CachedPolicyAnswer, CacheUnavailable, GatewayRuntime, PublicPolicyCache,
+)
+from backend.app.diagnostics import current_correlation_id
 from backend.app.ai.model_control import (
     AdaptiveModelRouter,
     RateLimitMetadata,
+    RouteDecision,
     RouteRequest,
     parse_rate_limit_headers,
 )
@@ -404,10 +418,42 @@ class _HTTPProvider:
         self.max_output_tokens = max_output_tokens
         self._client = client or httpx.Client()
         self._owns_client = client is None
-        self.last_usage: ProviderUsage | None = None
-        self.last_rate_limits: RateLimitMetadata | None = None
+        self._async_client: httpx.AsyncClient | None = None
+        self._async_loop = None
+        # Preserve request-specific accounting across synchronous worker threads.
+        self._request_state = local()
+
+    @property
+    def last_usage(self) -> ProviderUsage | None:
+        return getattr(self._request_state, "usage", None)
+
+    @last_usage.setter
+    def last_usage(self, value: ProviderUsage | None) -> None:
+        self._request_state.usage = value
+
+    @property
+    def last_rate_limits(self) -> RateLimitMetadata | None:
+        return getattr(self._request_state, "rate_limits", None)
+
+    @last_rate_limits.setter
+    def last_rate_limits(self, value: RateLimitMetadata | None) -> None:
+        self._request_state.rate_limits = value
+
+    def generate_with_timeout(self, prompt: PolicyAnswerPrompt, timeout_seconds: float) -> object:
+        """Apply a per-dispatch HTTP timeout without changing shared settings."""
+        previous = getattr(self._request_state, "timeout", None)
+        previous_deadline = getattr(self._request_state, "deadline", None)
+        self._request_state.timeout = min(timeout_seconds, self.timeout_seconds)
+        self._request_state.deadline = perf_counter() + self._request_state.timeout
+        try:
+            return self.generate(prompt)
+        finally:
+            self._request_state.timeout = previous
+            self._request_state.deadline = previous_deadline
 
     def _begin_request(self, prompt: PolicyAnswerPrompt) -> None:
+        self.last_usage = None
+        self.last_rate_limits = None
         system, user = _prompt_messages(prompt)
         estimated_input = max(1, (len(system) + len(user) + 3) // 4)
         self.last_usage = ProviderUsage(
@@ -438,15 +484,49 @@ class _HTTPProvider:
         if self._owns_client:
             self._client.close()
 
+    async def aclose(self) -> None:
+        if self._async_client is not None:
+            await self._async_client.aclose()
+            self._async_client = None
+            self._async_loop = None
+        self.close()
+
+    async def _post_async(self, url, headers, payload, timeout_seconds, check):
+        loop = asyncio.get_running_loop()
+        if self._async_client is None:
+            self._async_client = httpx.AsyncClient(
+                limits=httpx.Limits(max_connections=64, max_keepalive_connections=16)
+            )
+            self._async_loop = loop
+        elif self._async_loop is not loop:
+            raise ProviderConfigurationError("gateway transport event loop changed")
+        return await post_with_deadline(
+            self._async_client, url, headers, payload, timeout_seconds, check
+        )
+
     def _post(self, url: str, *, headers: Mapping[str, str], payload: Mapping[str, Any]) -> dict[str, Any]:
         try:
-            response = self._client.post(
-                url,
-                headers=dict(headers),
-                json=dict(payload),
-                timeout=self.timeout_seconds,
-            )
-        except httpx.TimeoutException as error:
+            timeout = getattr(self._request_state, "timeout", None) or self.timeout_seconds
+            check = disconnect_check.get()
+            deadline = getattr(self._request_state, "deadline", None)
+            if self._owns_client and check is not None and deadline is not None:
+                remaining = min(timeout, deadline - perf_counter())
+                if remaining <= 0:
+                    raise TimeoutError("gateway dispatch deadline exhausted")
+                # The FastAPI route runs the synchronous service in an AnyIO
+                # worker. Return to the server loop for pooled async HTTP.
+                response = from_thread.run(
+                    self._post_async, url, dict(headers), dict(payload), remaining, check
+                )
+            else:
+                # Existing injectable synchronous transports and isolated
+                # evaluation clients keep their established mock contract.
+                response = self._client.post(
+                    url, headers=dict(headers), json=dict(payload), timeout=timeout
+                )
+        except (GatewayClientDisconnected, asyncio.CancelledError) as error:
+            raise self._request_error("cancelled") from error
+        except (TimeoutError, httpx.TimeoutException) as error:
             raise self._request_error("timeout") from error
         except httpx.HTTPError as error:
             raise self._request_error("unavailable") from error
@@ -796,7 +876,21 @@ class RoutedPolicyAnswerProvider:
         experiment_scope_key: str | None = None,
         reasoning_token_reserve: int = 256,
         max_reserved_tokens: int = 8_192,
+        max_attempts: int = 1,
+        total_budget_seconds: float | None = None,
+        provider_order: tuple[ProviderName, ...] = (),
+        enable_public_cache: bool = False,
     ) -> None:
+        if not 1 <= max_attempts <= 3 or (execution_mode == "evaluation" and max_attempts != 1):
+            raise ProviderConfigurationError("only customer routing permits an alternate attempt")
+        if max_attempts == 3 and total_budget_seconds is None:
+            raise ProviderConfigurationError("three attempts require a shared time budget")
+        if execution_mode == "evaluation" and provider_order:
+            raise ProviderConfigurationError("evaluation must not inherit customer provider priority")
+        if total_budget_seconds is not None and (
+            not math.isfinite(total_budget_seconds) or total_budget_seconds <= 0
+        ):
+            raise ProviderConfigurationError("routing time budget must be positive and finite")
         if estimated_tokens <= 0:
             raise ValueError("estimated_tokens must be positive")
         if reasoning_token_reserve < 0 or max_reserved_tokens <= 0:
@@ -812,7 +906,12 @@ class RoutedPolicyAnswerProvider:
         if execution_mode not in {"customer", "evaluation"}:
             raise ProviderConfigurationError("unknown provider execution mode")
         self._router = router
-        self._adapters = dict(adapters)
+        self._provider_order = tuple(provider_order)
+        self._adapters = {
+            key: adapter
+            for key, adapter in adapters.items()
+            if not self._provider_order or adapter.provider in self._provider_order
+        }
         self._task_category = task_category
         self._estimated_tokens = estimated_tokens
         self._deadline_ms = deadline_ms
@@ -820,8 +919,129 @@ class RoutedPolicyAnswerProvider:
         self._experiment_scope_key = experiment_scope_key
         self._reasoning_token_reserve = reasoning_token_reserve
         self._max_reserved_tokens = max_reserved_tokens
-        self.last_usage: ProviderUsage | None = None
-        self.last_model_key: str | None = None
+        self._max_attempts = max_attempts
+        self._total_budget_seconds = total_budget_seconds
+        self._request_state = local()
+        self._runtime = GatewayRuntime()
+        self._public_cache = PublicPolicyCache() if enable_public_cache and execution_mode == "customer" else None
+
+    async def aclose(self) -> None:
+        for adapter in self._adapters.values():
+            if isinstance(adapter, _HTTPProvider):
+                await adapter.aclose()
+
+    def monitoring_snapshot(self) -> dict:
+        return {
+            "cache_enabled": self._public_cache is not None,
+            "runtime": self._runtime.snapshot(),
+            "providers": self._router.monitoring_snapshot(
+                self._provider_order, frozenset(self._adapters)
+            ),
+        }
+
+    def _cache_key(
+        self, prompt: PolicyAnswerPrompt, authorized: Sequence[AuthorizedPolicyEvidence],
+        original_query: str, cache_allowed: bool,
+    ) -> str | None:
+        # Only reviewed synthetic public FAQ prompts, never arbitrary customer
+        # text, order data, private memory, internal policies or evaluations.
+        if (
+            self._public_cache is None or not cache_allowed or prompt.memory
+            or prompt.execution_scope != "customer" or original_query != prompt.query
+            or original_query.strip().casefold() not in {
+                "are delivery dates guaranteed?",
+                "what should i do if my shipment is delayed?",
+            }
+            or not authorized or any(
+                item.evidence.visibility != "public"
+                or item.evidence.status != "published" or not item.evidence.is_active
+                for item in authorized
+            )
+        ):
+            return None
+        material = {
+            "schema": "public-faq-v1", "query": original_query,
+            "system": prompt.system_instruction,
+            "provider_order": self._provider_order,
+            "max_output": self._estimated_tokens,
+            "evidence": [
+                {
+                    "id": item.citation_id, "document": item.evidence.document_id,
+                    "version": item.evidence.document_version, "release": item.evidence.release_id,
+                    "section": item.evidence.section, "text": item.evidence.text,
+                    "template": item.answer_text,
+                }
+                for item in authorized
+            ],
+        }
+        return hashlib.sha256(json.dumps(material, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    def generate_grounded(
+        self, prompt: PolicyAnswerPrompt, authorized: Sequence[AuthorizedPolicyEvidence],
+        *, original_query: str, cache_allowed: bool,
+    ) -> GeneratedPolicyAnswer:
+        """Cache only validated answers; re-check evidence on all return paths."""
+        started = perf_counter()
+        self._request_state.attempts = 0
+        self.last_usage = None
+        self.last_model_key = None
+        cache_status = "bypass"
+        accepted = False
+        try:
+            key = self._cache_key(prompt, authorized, original_query, cache_allowed)
+            if key is None:
+                validated = validate_generated_answer(self.generate(prompt), authorized)
+            else:
+                cache_status = "miss"
+
+                def current(entry: CachedPolicyAnswer) -> bool:
+                    return (
+                        entry.model_key in self._adapters
+                        and self._router.cache_qualification_version(
+                            entry.model_key, self._task_category
+                        ) == entry.qualification_version
+                    )
+
+                def compute() -> CachedPolicyAnswer:
+                    result = validate_generated_answer(self.generate(prompt), authorized)
+                    model_key = self.last_model_key
+                    version = self._router.cache_qualification_version(
+                        model_key, self._task_category
+                    ) if model_key else None
+                    if not model_key or not version:
+                        raise CacheUnavailable("public-policy model provenance unavailable")
+                    return CachedPolicyAnswer(result.model_dump_json(), model_key, version)
+
+                entry, cache_status = self._public_cache.resolve(
+                    key, compute=compute, is_current=current,
+                    wait_seconds=self._total_budget_seconds or 4.0,
+                )
+                self.last_model_key = entry.model_key
+                validated = validate_generated_answer(json.loads(entry.payload_json), authorized)
+            accepted = True
+            return validated
+        finally:
+            if self._execution_mode == "customer":
+                self._runtime.request(
+                    accepted=accepted, attempts=getattr(self._request_state, "attempts", 0),
+                    cache=cache_status, elapsed_ms=(perf_counter() - started) * 1000,
+                )
+
+    @property
+    def last_usage(self) -> ProviderUsage | None:
+        return getattr(self._request_state, "usage", None)
+
+    @last_usage.setter
+    def last_usage(self, value: ProviderUsage | None) -> None:
+        self._request_state.usage = value
+
+    @property
+    def last_model_key(self) -> str | None:
+        return getattr(self._request_state, "model_key", None)
+
+    @last_model_key.setter
+    def last_model_key(self, value: str | None) -> None:
+        self._request_state.model_key = value
 
     def generate(self, prompt: PolicyAnswerPrompt) -> object:
         expected_scope: PromptExecutionScope = (
@@ -831,7 +1051,11 @@ class RoutedPolicyAnswerProvider:
         )
         if prompt.execution_scope != expected_scope:
             raise ProviderRequestError("router", "execution_scope_mismatch")
+        self.last_usage = None
+        self.last_model_key = None
+        self._request_state.attempts = 0
         started = perf_counter()
+        deadline = started + self._total_budget_seconds if self._total_budget_seconds is not None else None
         # Reserve enough for the largest configured wire format before the
         # router selects a model. Do not under-reserve a strict schema.
         include_groq_schema = any(
@@ -848,28 +1072,107 @@ class RoutedPolicyAnswerProvider:
         )
         if reserved_tokens > self._max_reserved_tokens:
             raise ProviderRequestError("router", "prompt_too_large")
-        decision = self._router.select(
-            RouteRequest(
-                task_category=self._task_category,
-                estimated_tokens=reserved_tokens,
-                estimated_input_tokens=prompt_tokens,
-                estimated_output_tokens=self._estimated_tokens,
-                deadline_ms=self._deadline_ms,
-                execution_mode=self._execution_mode,
-                experiment_scope_key=self._experiment_scope_key,
+        failed_providers: set[ProviderName] = set()
+        last_error: ProviderRequestError | None = None
+        provider_count = len({adapter.provider for adapter in self._adapters.values()})
+        for attempt in range(self._max_attempts):
+            timeout = None if deadline is None else deadline - perf_counter()
+            if (
+                timeout is not None
+                and attempt < self._max_attempts - 1
+                and provider_count - len(failed_providers) > 1
+            ):
+                # Leave room for another provider after a quick failure.
+                timeout = min(timeout, self._total_budget_seconds / 2)
+            if timeout is not None and timeout <= 0.05:
+                break
+            candidate_deadline = self._deadline_ms
+            if timeout is not None:
+                candidate_deadline = min(candidate_deadline, timeout * 1000) if candidate_deadline is not None else timeout * 1000
+            decision = self._router.select(
+                RouteRequest(
+                    task_category=self._task_category,
+                    estimated_tokens=reserved_tokens,
+                    estimated_input_tokens=prompt_tokens,
+                    estimated_output_tokens=self._estimated_tokens,
+                    deadline_ms=candidate_deadline,
+                    execution_mode=self._execution_mode,
+                    experiment_scope_key=self._experiment_scope_key,
+                    allowed_model_keys=frozenset(self._adapters),
+                    excluded_providers=frozenset(failed_providers),
+                    provider_order=self._provider_order,
+                )
             )
-        )
-        if decision is None:
-            raise ProviderRequestError("router", "no_qualified_capacity")
+            if decision is None:
+                break
+            if deadline is not None:
+                timeout = min(timeout, deadline - perf_counter())
+                if timeout <= 0.05:
+                    self._router.release_undispatched(decision)
+                    break
+            attempt_started = perf_counter()
+            self._request_state.dispatched = False
+            result_kind = "ok"
+            try:
+                return self._generate_attempt(prompt, decision, timeout_seconds=timeout)
+            except ProviderRequestError as error:
+                result_kind = error.kind
+                # Settle each dispatched attempt before reserving another.
+                # Never retry malformed output, authorization errors or
+                # unknown internal exceptions.
+                retryable = error.kind in {"rate_limited", "timeout", "unavailable"} or (
+                    error.kind == "http_error"
+                    and error.status_code is not None
+                    and 500 <= error.status_code < 600
+                )
+                if attempt + 1 == self._max_attempts or not retryable:
+                    raise
+                failed_providers.add(decision.provider)
+                last_error = error
+            except Exception:
+                result_kind = "provider"
+                raise
+            finally:
+                if self._execution_mode == "customer" and self._request_state.dispatched:
+                    usage = self.last_usage
+                    known = isinstance(usage, ProviderUsage) and not usage.usage_unknown
+                    self._runtime.attempt(
+                        provider=decision.provider, result=result_kind,
+                        elapsed_ms=(perf_counter() - attempt_started) * 1000,
+                        accounted_tokens=usage.accounted_tokens if known else decision.reservation.estimated_tokens,
+                        usage_known=known, ordinal=self._request_state.attempts,
+                        recovery_probe=decision.recovery_probe,
+                        correlation_id=current_correlation_id(),
+                    )
+        if last_error is not None:
+            raise last_error
+        raise ProviderRequestError("router", "no_qualified_capacity")
+
+    def _generate_attempt(
+        self, prompt: PolicyAnswerPrompt, decision: RouteDecision, *, timeout_seconds: float | None
+    ) -> object:
+        started = perf_counter()
+        self.last_usage = None
         adapter = self._adapters.get(decision.model_key)
         if adapter is None:
             self._router.report_failure(decision, failure_kind="configuration", dispatched=False)
             raise ProviderRequestError(decision.provider, "adapter_unavailable")
         self.last_model_key = decision.model_key
+        if timeout_seconds is not None and not isinstance(adapter, _HTTPProvider):
+            self._router.release_undispatched(decision)
+            raise ProviderRequestError(decision.provider, "adapter_timeout_unsupported")
+        self._request_state.dispatched = True
+        self._request_state.attempts += 1
         try:
-            output = adapter.generate(prompt)
+            if timeout_seconds is not None:
+                output = adapter.generate_with_timeout(prompt, timeout_seconds)
+            else:
+                output = adapter.generate(prompt)
         except ProviderRequestError as error:
             self.last_usage = error.usage or getattr(adapter, "last_usage", None)
+            if error.kind == "cancelled":
+                self._router.report_cancelled(decision)
+                raise
             actual_tokens = (
                 None
                 if self.last_usage is None or self.last_usage.usage_unknown
@@ -896,7 +1199,7 @@ class RoutedPolicyAnswerProvider:
             )
             raise ProviderRequestError(
                 decision.provider,
-                "unavailable",
+                "provider",
                 usage=self.last_usage,
                 usage_unknown=self.last_usage is None or self.last_usage.usage_unknown,
             ) from error

@@ -7,3 +7,11 @@ Base implementation: feature/terra-phase-02 at 1afc8d31ac73c8621fd6299dbbcd4c41f
 - VALIDATION_AND_EXPERIMENTS.md: additional actual PostgreSQL, safe test-environment and evaluation requirements. Reuse existing benchmark, condition-level evaluator and report/UI rather than rebuild them.
 
 Retrieve patch content from origin/dev via git show or read from merged docs if safe. Use git apply --check first; manually reconcile overlapping changes rather than force. Keep app source in existing backend/frontend paths. Tests and measurements are acceptance requirements, not claimed results.
+
+## Sequential gateway releases
+
+- 01-exact-message-identity.patch: the source changes and deterministic interleaving tests have now been integrated into dev as part of the backend gateway upgrade. Do not reapply it.
+- 03-admin-gateway-dashboard.patch: complete candidate frontend implementation for the **second** release (AI Gateway monitoring). It adds typed API contracts, admin-only navigation, responsive dashboard, quota and model status, recent attempts, and mock-only Playwright coverage. This patch is intentionally NOT applied to the runtime frontend on dev during backend PR #8. CI applies it only in its disposable checkout and checks typecheck/build and mock browser behavior. No new permanent branches.
+- After owner merges the verified backend PR, fetch and reconcile dev with main without force. Recheck `git apply --check dev/04/implementations/03-admin-gateway-dashboard.patch`. Apply the patch, remove this staged patch and the temporary apply step in CI (retain the now-direct mock-only browser checks), verify focused tests and create the second dev-to-main PR. Owner review requested. If overlapping UI changes occurred, manually reconcile; do not overwrite them.
+
+- 02-offline-ranking-experiments.patch: integrated into runtime-independent experiment modules, with the eligibility-before-ranking correction applied to lexical and in-memory semantic retrieval. Do not reapply. CI runs the frozen public lexical/BM25 comparison, saves a versioned aggregate artifact, and keeps BM25/RRF out of the customer answer path. Cached MiniLM and real PostgreSQL comparisons remain separate evidence gates.

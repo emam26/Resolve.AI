@@ -19,4 +19,8 @@ The owner has authorized deletion of obsolete remote branches. Do not delete any
 
 Also read [04/LLM_CANDIDATE_QUALIFICATION.md](04/LLM_CANDIDATE_QUALIFICATION.md) for the lead's GPT-OSS adapter update and offline qualification-harness task. No live API calls until the owner separately approves a bounded, account-verified experiment and the lead reviews the harness.
 
+Verify the new latency-aware customer failover checkpoint in the qualification document and focused mock/real local PostgreSQL tests. The remote lead has now implemented account rolling quotas, guarded half-open recovery, public FAQ cache/SingleFlight, telemetry and async dispatch cancellation. Read the latest implementation checkpoint in the qualification document. Local PostgreSQL, real fake-upstream ASGI cancellation and performance verification remain release gates. The dashboard is staged separately in 04/implementations/03-admin-gateway-dashboard.patch; do not apply to dev until owner merges backend PR #8.
+
 No reset/clean/stash/overwrite, cloud DB action, hosted model call, deployment or main push/merge. Deliver dev/04/RESULTS.md and reviewed commits; the remote lead reviews and authors Phase 05.
+
+Remote continuation: read the latest Phase 04 handoff; offline ranking and browser settings isolation are now implemented. A disposable PostgreSQL CI job can cover selected integration gates while local Terra is unavailable. Verify actual results; don't repeat integrated patches. No local worktree was modified by remote implementation.

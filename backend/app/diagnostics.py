@@ -31,6 +31,11 @@ _EVENT_FIELDS: Final = {
     ),
     "policy_generation_fallback": frozenset({"error_category", "error_type"}),
     "customer_memory_unavailable": frozenset({"error_category", "error_type"}),
+    "knowledge_gap_capture_unavailable": frozenset({"error_category", "error_type"}),
+    "gateway_attempt": frozenset({
+        "provider", "result", "elapsed_ms", "accounted_tokens", "usage_known",
+        "ordinal", "recovery_probe",
+    }),
 }
 _RETRIEVAL_MODES: Final = frozenset(
     {
@@ -112,6 +117,22 @@ def log_event(event: str, **fields: object) -> None:
     for name, value in fields.items():
         if not isinstance(value, (str, int, float, bool, type(None))):
             raise TypeError(f"diagnostic field {name} must be JSON scalar")
+        if event == "gateway_attempt":
+            if name == "provider" and value not in {
+                "groq", "gemini", "openrouter", "cloudflare", "modelscope", "agnes", "chutes"
+            }:
+                raise ValueError("unsupported gateway provider")
+            if name == "result" and value not in {
+                "ok", "rate_limited", "timeout", "unavailable", "http_error",
+                "auth", "invalid_response", "provider", "cancelled"
+            }:
+                raise ValueError("unsupported gateway result")
+            if name in {"accounted_tokens", "ordinal"} and (
+                type(value) is not int or value < 0
+            ):
+                raise ValueError("gateway count must be a non-negative integer")
+            if name in {"usage_known", "recovery_probe"} and type(value) is not bool:
+                raise ValueError("gateway flag must be boolean")
         if name == "retrieval_mode" and value not in _RETRIEVAL_MODES:
             raise ValueError(f"unsupported retrieval mode: {value}")
         if name == "generation_mode" and value not in _GENERATION_MODES:

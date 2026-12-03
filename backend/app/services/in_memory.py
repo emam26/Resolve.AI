@@ -850,6 +850,7 @@ class InMemoryResolveService:
                     error_type=type(error).__name__,
                 )
         assistant_reply = None
+        response_state = updated.state
         if investigation.outcome == "ANSWER" and investigation.answer is not None:
             with_assistant = self._repository.append_message_if_state(
                 conversation_id,
@@ -880,12 +881,15 @@ class InMemoryResolveService:
                     ),
                     retrieval_mode=investigation.retrieval_mode,
                     generation_mode=investigation.generation_mode,
-                    citation_ids=investigation.citation_ids,
+                    citation_ids=[],
                 )
-            assistant_reply = self._message(with_assistant.messages[-1])
+            if with_assistant.appended_message is None:
+                raise RuntimeError("assistant append did not return its inserted message")
+            assistant_reply = self._message(with_assistant.appended_message)
+            response_state = with_assistant.state
         return AppendMessageResponse(
             conversation_id=updated.conversation_id,
-            state=updated.state,
+            state=response_state,
             message=self._message(message),
             assistant_reply=assistant_reply,
             evidence=[
@@ -1091,7 +1095,9 @@ class InMemoryResolveService:
         )
         if updated is None:
             raise ConversationStateConflict("staff reply state changed concurrently")
-        message = updated.messages[-1]
+        message = updated.appended_message
+        if message is None:
+            raise RuntimeError("staff append did not return its inserted message")
         return AppendMessageResponse(
             conversation_id=updated.conversation_id,
             state=updated.state,

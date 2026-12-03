@@ -13,6 +13,8 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.concurrency import run_in_threadpool
+from backend.app.ai.gateway_transport import disconnect_check
 
 from backend.app.contracts import (
     AppendMessageRequest,
@@ -215,8 +217,15 @@ def _configured_external_policy_response_provider(
         return None
     try:
         registry = ModelRegistry(database_url, initialize_schema=False)
-        quota = QuotaLedger(database_url)
-        models = registry.list()
+        quota = QuotaLedger(database_url, reconcile_on_startup=False)
+        verified_limits = settings.customer_provider_limits()
+        provider_order = tuple(settings.customer_llm_provider_order.split(","))
+        models = tuple(
+            model for model in registry.list()
+            if model.provider in provider_order and model.provider in verified_limits
+            # Do not use an open-ended upstream router or unverified paid route.
+            and (model.provider != "openrouter" or model.model_id.endswith(":free"))
+        )
         if not models:
             return None
         reset_at = datetime.now(timezone.utc) + timedelta(
@@ -241,9 +250,24 @@ def _configured_external_policy_response_provider(
                 if previous is not None and previous.provider != candidate.provider:
                     raise ValueError("one quota scope cannot represent multiple providers")
                 scopes[scope_key] = candidate
+        for provider in {model.provider for model in models}:
+            limits = verified_limits[provider]
+            for scope_key, seconds, requests, tokens in (
+                (f"rolling:account:{provider}:minute", 60, limits["rpm"], limits["tpm"]),
+                (f"rolling:account:{provider}:day", 86_400, limits["rpd"], limits["tpd"]),
+            ):
+                if scope_key in scopes:
+                    raise ValueError("reserved rolling quota scope collision")
+                scopes[scope_key] = QuotaScopeConfig(
+                    scope_key=scope_key, provider=provider,
+                    request_limit=requests, token_limit=tokens,
+                    concurrency_limit=min(settings.provider_max_concurrency, limits["concurrency"]),
+                    window_seconds=seconds,
+                    reset_at=datetime.now(timezone.utc) + timedelta(seconds=seconds),
+                )
         quota.ensure_scopes(*scopes.values())
         adapters = {}
-        for model in registry.list():
+        for model in models:
             try:
                 adapters[model.model_key] = build_provider_adapter(
                     model.provider,
@@ -256,10 +280,20 @@ def _configured_external_policy_response_provider(
         if not adapters:
             return None
         return RoutedPolicyAnswerProvider(
-            AdaptiveModelRouter(registry, quota, account_scope_prefix="account:"),
+            AdaptiveModelRouter(
+                registry, quota, account_scope_prefix="account:",
+                require_rolling_account_limits=True, guarded_recovery=True,
+            ),
             adapters,
-            estimated_tokens=min(settings.local_policy_max_new_tokens, 256),
+            estimated_tokens=settings.provider_max_output_tokens,
             deadline_ms=settings.provider_timeout_seconds * 1000,
+            max_attempts=3,
+            total_budget_seconds=settings.customer_llm_budget_seconds,
+            provider_order=provider_order,
+            enable_public_cache=(
+                settings.customer_llm_public_cache_enabled
+                and settings.environment.casefold() in {"local", "development", "test"}
+            ),
         )
     except (QuotaUnavailable, SQLAlchemyError, OSError, ValueError):
         # Startup and local deterministic operation must not depend on a live
@@ -551,6 +585,8 @@ def create_app(
     app.state.service = service
     app.state.policy_retriever = configured_policy_retriever
     app.state.response_provider = configured_response_provider
+    if isinstance(configured_response_provider, RoutedPolicyAnswerProvider):
+        app.add_event_handler("shutdown", configured_response_provider.aclose)
     app.state.commerce_repository = configured_commerce_repository
     app.state.production_auth = production_auth
 
@@ -888,6 +924,51 @@ def create_app(
             needs_handoff=False, retrieval_mode=result.retrieval_mode,
             citation_ids=result.citation_ids,
         )
+
+    @router.get("/workspace/ai-gateway")
+    async def gateway_monitor(authorization: str | None = Header(default=None)):
+        actor = current_actor(authorization)
+        if actor is None:
+            return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
+        if actor.role != "merchant_admin":
+            return _error(403, "forbidden", "AI gateway monitoring requires a merchant administrator.")
+        order = settings.customer_llm_provider_order.split(",")
+        limits = settings.customer_provider_limits()
+        snapshot = None
+        if isinstance(configured_response_provider, RoutedPolicyAnswerProvider):
+            try:
+                snapshot = configured_response_provider.monitoring_snapshot()
+            except (QuotaUnavailable, SQLAlchemyError, OSError, ValueError):
+                return _error(503, "gateway_monitor_unavailable", "Gateway monitoring is unavailable.")
+        enabled = (
+            settings.external_inference_enabled and not settings.zero_cost_mode
+            and not settings.evaluation_enabled
+        )
+        providers = []
+        for index, provider in enumerate(order):
+            credential_present = (
+                bool(settings.cloudflare_account_id and settings.cloudflare_api_token)
+                if provider == "cloudflare" else bool(getattr(settings, f"{provider}_api_key"))
+            )
+            detail = snapshot["providers"].get(provider, {}) if snapshot else {}
+            providers.append({
+                "provider": provider, "priority": index + 1,
+                "enabled_in_config": bool(getattr(settings, f"{provider}_enabled")),
+                "credential_present": credential_present,
+                "verified_limits_configured": provider in limits,
+                "breaker": detail.get("breaker", "unverified"),
+                "models": detail.get("models", []),
+                "windows": detail.get("windows", {"minute": None, "day": None}),
+            })
+        return {
+            "status": "configured" if snapshot else ("unavailable" if enabled else "disabled"),
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "dispatch_budget_seconds": settings.customer_llm_budget_seconds,
+            "max_attempts": 3,
+            "cache_enabled": snapshot["cache_enabled"] if snapshot else False,
+            "runtime": snapshot["runtime"] if snapshot else None,
+            "providers": providers,
+        }
 
     @router.get("/knowledge/evaluation-report")
     async def evaluation_report(authorization: str | None = Header(default=None)):
@@ -1470,6 +1551,7 @@ def create_app(
     async def append_message(
         conversation_id: str,
         request: AppendMessageRequest,
+        http_request: Request,
         authorization: str | None = Header(default=None),
     ):
         actor = current_actor(authorization)
@@ -1478,7 +1560,19 @@ def create_app(
         if not request.content.strip():
             return _error(422, "message_required", "A message is required.")
         try:
-            response = service.append_message(conversation_id, request.content, actor)
+            if (
+                isinstance(configured_response_provider, RoutedPolicyAnswerProvider)
+                and is_postgresql_url(configured_database_url)
+            ):
+                token = disconnect_check.set(http_request.is_disconnected)
+                try:
+                    response = await run_in_threadpool(
+                        service.append_message, conversation_id, request.content, actor
+                    )
+                finally:
+                    disconnect_check.reset(token)
+            else:
+                response = service.append_message(conversation_id, request.content, actor)
         except ConversationStateConflict as exc:
             return _error(409, "conversation_state_conflict", str(exc))
         if response is None:

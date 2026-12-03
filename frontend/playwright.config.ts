@@ -36,7 +36,7 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: `"${pythonExecutable}" -m uvicorn backend.app.main:app --host 127.0.0.1 --port ${apiPort}`,
+      command: `"${pythonExecutable}" -m uvicorn backend.tests.browser_app:create_browser_app --factory --host 127.0.0.1 --port ${apiPort}`,
       cwd: repositoryRoot,
       url: `http://127.0.0.1:${apiPort}/docs`,
       reuseExistingServer: false,

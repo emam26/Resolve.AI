@@ -11,6 +11,8 @@ export function localBackendEnv(frontendPort: string): Record<string, string> {
   );
   return {
     ...clearedProviders,
+    RESOLVEAI_PLAYWRIGHT_FRONTEND_PORT: frontendPort,
+    HF_HUB_OFFLINE: "1", TRANSFORMERS_OFFLINE: "1",
     RESOLVEAI_DATABASE_URL: "sqlite+pysqlite:///:memory:", DATABASE_URL: "",
     RESOLVEAI_COMMERCE_DATABASE_URL: "", RESOLVEAI_ENVIRONMENT: "local",
     RESOLVEAI_DEMO_AUTH_ENABLED: "true", RESOLVEAI_PRODUCTION_AUTH_ENABLED: "false",
@@ -36,9 +38,13 @@ export async function startIsolatedBackend() {
   }
   const python = process.env.RESOLVEAI_PYTHON ?? (process.platform === "win32"
     ? `${repositoryRoot}\\.venv\\Scripts\\python.exe` : `${repositoryRoot}/.venv/bin/python`);
+  const safeNames = new Set([
+    "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR",
+    "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL", "TZ",
+  ]);
   const safeParentEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-    !/^(RESOLVEAI_|DATABASE_URL|VITE_)|(?:_API_KEY|_API_TOKEN)$/.test(key)));
-  const child = spawn(python, ["-m", "uvicorn", "backend.app.main:app", "--host", "127.0.0.1", "--port", port], {
+    safeNames.has(key.toUpperCase())));
+  const child = spawn(python, ["-m", "uvicorn", "backend.tests.browser_app:create_browser_app", "--factory", "--host", "127.0.0.1", "--port", port], {
     cwd: repositoryRoot, env: { ...safeParentEnv, ...localBackendEnv(process.env.RESOLVEAI_PLAYWRIGHT_FRONTEND_PORT ?? "18672") },
     stdio: ["ignore", "ignore", "pipe"],
   });

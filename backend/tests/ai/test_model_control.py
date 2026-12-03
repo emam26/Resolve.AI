@@ -632,3 +632,203 @@ def test_actual_token_overrun_is_recorded_and_stops_further_dispatch() -> None:
     router.report_success(decision, actual_tokens=400, latency_ms=1)
     assert ledger.snapshot(descriptor.quota_scope).tokens_used == 400
     assert router.select(RouteRequest(estimated_tokens=1)) is None
+
+
+def test_evaluation_cooldown_never_promotes_qualified_model_to_active() -> None:
+    registry = ModelRegistry()
+    model = _descriptor("qualification-only")
+    registry.upsert_discovered([model])
+    registry.admit(model.model_key, model, _evidence())
+    registry.update_runtime(model.model_key, success=False, failure_kind="rate_limited", cooldown_seconds=90)
+    limited = registry.get(model.model_key)
+    assert limited.lifecycle == "QUALIFIED"
+    assert limited.health_state == "RATE_LIMITED"
+    registry.update_runtime(model.model_key, success=True, latency_ms=1)
+    assert registry.get(model.model_key).health_state == "RATE_LIMITED"
+    assert registry.recover_due(datetime.now(timezone.utc) + timedelta(seconds=91)) == 1
+    recovered = registry.get(model.model_key)
+    assert recovered.lifecycle == "QUALIFIED"
+    assert recovered.health_state == "HEALTHY"
+    ledger = QuotaLedger()
+    _configure_routing_scopes(ledger, (model,))
+    assert AdaptiveModelRouter(registry, ledger, account_scope_prefix="account:").select(RouteRequest()) is None
+
+
+def test_retry_after_accepts_http_date_and_rejects_nonfinite_values() -> None:
+    now = datetime(2026, 12, 3, 12, 0, 0, tzinfo=timezone.utc)
+    assert parse_rate_limit_headers({"Retry-After": "Thu, 03 Dec 2026 12:02:00 GMT"}, now=now).retry_after_seconds == 120
+    assert parse_rate_limit_headers({"Retry-After": "inf"}, now=now).retry_after_seconds is None
+    assert parse_rate_limit_headers({"Retry-After": "nan"}, now=now).retry_after_seconds is None
+
+
+def test_router_latency_score_has_material_effect_for_equally_qualified_models() -> None:
+    registry = ModelRegistry()
+    slow = _descriptor("a-slow", provider="groq")
+    fast = _descriptor("z-fast", provider="gemini")
+    registry.upsert_discovered([slow, fast])
+    registry.admit(slow.model_key, slow, replace(_evidence(), p95_latency_ms=2000))
+    registry.admit(fast.model_key, fast, replace(_evidence(), p95_latency_ms=200))
+    for model in (slow, fast):
+        registry.activate(model.model_key)
+    ledger = QuotaLedger()
+    _configure_routing_scopes(ledger, (slow, fast))
+    router = AdaptiveModelRouter(registry, ledger, account_scope_prefix="account:")
+    decision = router.select(RouteRequest(estimated_tokens=20))
+    assert decision.model_key == fast.model_key
+    router.release_undispatched(decision)
+    assert ledger.snapshot("account:gemini").requests_used == 0
+
+
+@pytest.mark.parametrize("value", ["groq,groq", "groq,unknown", "", "groq,"])
+def test_customer_provider_order_rejects_invalid_configuration(value) -> None:
+    with pytest.raises(ValueError, match="unique supported providers"):
+        ResolveAISettings(_env_file=None, customer_llm_provider_order=value)
+
+
+def test_customer_provider_order_defaults_and_normalizes() -> None:
+    assert ResolveAISettings(_env_file=None).customer_llm_provider_order == "groq,gemini,openrouter"
+    assert ResolveAISettings(
+        _env_file=None, customer_llm_provider_order=" Groq, GEMINI ,OpenRouter "
+    ).customer_llm_provider_order == "groq,gemini,openrouter"
+
+
+def test_preferred_providers_skip_unqualified_and_exhausted_capacity() -> None:
+    registry, ledger = ModelRegistry(), QuotaLedger()
+    groq = _descriptor("primary", provider="groq")
+    gemini = _descriptor("secondary", provider="gemini")
+    openrouter = _descriptor("backup", provider="openrouter")
+    cloudflare = _descriptor("not-in-order", provider="cloudflare")
+    models = (groq, gemini, openrouter, cloudflare)
+    registry.upsert_discovered(models)
+    # Higher-scoring backups must not displace an eligible primary.
+    for model, quality in zip(models, (0.90, 0.95, 0.99, 1.0)):
+        if model == gemini:
+            continue
+        registry.admit(model.model_key, model, _evidence(quality=quality))
+        registry.activate(model.model_key)
+    _configure_routing_scopes(ledger, models, request_limit=1)
+    router = AdaptiveModelRouter(registry, ledger, account_scope_prefix="account:")
+    request = RouteRequest(
+        estimated_tokens=20, provider_order=("groq", "gemini", "openrouter")
+    )
+    first = router.select(request)
+    assert first is not None and first.model_key == groq.model_key
+    router.report_success(first, actual_tokens=10, latency_ms=50)
+    second = router.select(request)
+    assert second is not None and second.model_key == openrouter.model_key
+    router.report_success(second, actual_tokens=10, latency_ms=50)
+    assert router.select(request) is None
+    assert ledger.snapshot("account:gemini").requests_used == 0
+    assert ledger.snapshot("account:cloudflare").requests_used == 0
+
+
+def test_rolling_account_windows_charge_actual_usage_and_block_boundary_bursts(tmp_path) -> None:
+    url = f"sqlite+pysqlite:///{tmp_path / 'rolling-gateway.db'}"
+    ledger = QuotaLedger(url, reconcile_on_startup=False)
+    minute, day = ledger.rolling_account_scopes("groq")
+    now = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+    for scope, seconds, requests, tokens in ((minute, 60, 2, 30), (day, 86400, 3, 60)):
+        ledger.configure_scope(
+            scope, provider="groq", request_limit=requests, token_limit=tokens,
+            concurrency_limit=1, reset_at=now + timedelta(seconds=seconds),
+            window_seconds=seconds,
+        )
+    first = ledger.reserve_scopes((minute, day), 20, now)
+    another_worker = QuotaLedger(url, reconcile_on_startup=False)
+    assert another_worker.snapshot(minute, now).in_flight == 1
+    with pytest.raises(QuotaExceeded):
+        another_worker.reserve_scopes((minute, day), 10, now + timedelta(seconds=61))
+    ledger.complete(first, 10, now + timedelta(seconds=61))
+    second = another_worker.reserve_scopes((minute, day), 20, now + timedelta(seconds=62))
+    another_worker.complete(second, 15, now + timedelta(seconds=62))
+    assert ledger.snapshot(minute, now + timedelta(seconds=62)).tokens_used == 25
+    with pytest.raises(QuotaExceeded):
+        ledger.reserve_scopes((minute, day), 1, now + timedelta(seconds=120))
+    third = ledger.reserve_scopes((minute, day), 20, now + timedelta(seconds=123))
+    ledger.complete(third, 20, now + timedelta(seconds=123))
+    with pytest.raises(QuotaExceeded):
+        ledger.reserve_scopes((minute, day), 1, now + timedelta(seconds=200))
+    assert ledger.snapshot(day, now + timedelta(seconds=200)).requests_used == 3
+    assert ledger.snapshot(day, now + timedelta(seconds=200)).tokens_used == 45
+
+
+def test_rolling_scope_required_by_customer_router() -> None:
+    registry, ledger = ModelRegistry(), QuotaLedger()
+    model = _descriptor("requires-windows", provider="groq")
+    registry.upsert_discovered([model])
+    registry.admit(model.model_key, model, _evidence())
+    registry.activate(model.model_key)
+    _configure_routing_scopes(ledger, (model,))
+    router = AdaptiveModelRouter(
+        registry, ledger, account_scope_prefix="account:", require_rolling_account_limits=True,
+    )
+    assert router.select(RouteRequest(estimated_tokens=20)) is None
+
+
+@pytest.mark.parametrize("limits", [
+    '[]', '{"groq":{"rpm":1}}',
+    '{"groq":{"rpm":true,"tpm":100,"rpd":5,"tpd":1000,"concurrency":1}}',
+])
+def test_verified_provider_limits_reject_incomplete_or_invalid_values(limits) -> None:
+    with pytest.raises(ValueError):
+        ResolveAISettings(_env_file=None, customer_provider_limits_json=limits)
+
+
+def test_guarded_recovery_admits_one_probe_and_preserves_qualification() -> None:
+    registry, ledger = ModelRegistry(), QuotaLedger()
+    primary = _descriptor("primary", provider="groq")
+    sibling = _descriptor("sibling", provider="groq")
+    backup = _descriptor("backup", provider="gemini")
+    models = (primary, sibling, backup)
+    registry.upsert_discovered(models)
+    for model in models:
+        registry.admit(model.model_key, model, _evidence())
+        registry.activate(model.model_key)
+    _configure_routing_scopes(ledger, models, concurrency_limit=3)
+    router = AdaptiveModelRouter(
+        registry, ledger, account_scope_prefix="account:", guarded_recovery=True
+    )
+    registry.update_runtime(primary.model_key, success=False, failure_kind="rate_limited", cooldown_seconds=1)
+    current = datetime.now(timezone.utc)
+    request = RouteRequest(estimated_tokens=10, provider_order=("groq", "gemini"))
+    during = router.select(request, current)
+    assert during is not None and during.provider == "gemini"
+    router.release_undispatched(during)
+    later = current + timedelta(seconds=2)
+    probe = router.select(request, later)
+    assert probe is not None and probe.provider == "groq" and probe.recovery_probe
+    assert registry.get(probe.model_key).recovery_probe_in_progress
+    registry.update_runtime(primary.model_key, success=True, preserve_cooldown=True)
+    competing = router.select(request, later)
+    assert competing is not None and competing.provider == "gemini"
+    router.release_undispatched(competing)
+    router.release_undispatched(probe)
+    assert not registry.get(probe.model_key).recovery_probe_in_progress
+    retry = router.select(request, later)
+    assert retry is not None and retry.provider == "groq" and retry.recovery_probe
+    router.report_failure(retry, failure_kind="timeout")
+    after_failure = router.select(request, later)
+    assert after_failure is not None and after_failure.provider == "gemini"
+    router.release_undispatched(after_failure)
+
+
+def test_probe_success_does_not_promote_qualified_only_sibling() -> None:
+    registry, ledger = ModelRegistry(), QuotaLedger()
+    active = _descriptor("active", provider="groq")
+    qualified = _descriptor("qualified", provider="groq")
+    registry.upsert_discovered([active, qualified])
+    for model in (active, qualified):
+        registry.admit(model.model_key, model, _evidence())
+    registry.activate(active.model_key)
+    _configure_routing_scopes(ledger, (active, qualified))
+    registry.update_runtime(
+        qualified.model_key, success=False, failure_kind="rate_limited", cooldown_seconds=1
+    )
+    # The probe is claimed for the active model only; the evaluation-only
+    # sibling retains QUALIFIED lifecycle on a failed/abandoned probe.
+    router = AdaptiveModelRouter(registry, ledger, guarded_recovery=True)
+    request = RouteRequest(estimated_tokens=10)
+    probe = router.select(request, datetime.now(timezone.utc) + timedelta(seconds=2))
+    assert probe is not None and probe.model_key == active.model_key and probe.recovery_probe
+    router.release_undispatched(probe)
+    assert registry.get(qualified.model_key).lifecycle == "QUALIFIED"

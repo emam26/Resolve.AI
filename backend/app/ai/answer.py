@@ -201,7 +201,16 @@ def answer_from_published_policy(
                 memory=memory,
                 execution_scope=execution_scope,
             )
-            generated = response_provider.generate(prompt)
+            # Routed providers may reuse an already validated public FAQ answer.
+            # Preserve final validation over the full current authorized evidence.
+            generate_grounded = getattr(response_provider, "generate_grounded", None)
+            if callable(generate_grounded):
+                generated = generate_grounded(
+                    prompt, authorized, original_query=query,
+                    cache_allowed=audience == "customer" and not memory and execution_scope == "customer",
+                )
+            else:
+                generated = response_provider.generate(prompt)
             validated = validate_generated_answer(generated, authorized)
             answer = validated.answer
             generation_mode = "model"

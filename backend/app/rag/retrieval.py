@@ -58,16 +58,21 @@ def _normalise_token(token: str) -> str:
     return token
 
 
-def _tokens(value: str) -> set[str]:
-    return {
+def _token_sequence(value: str) -> list[str]:
+    """Shared deterministic normalization, preserving frequency for BM25."""
+    return [
         _normalise_token(token)
         for token in _TOKEN_PATTERN.findall(value.lower())
         if token not in _STOP_WORDS
-    }
+    ]
+
+
+def _tokens(value: str) -> set[str]:
+    return set(_token_sequence(value))
 
 
 def _audience_allows(record: PolicyRecord, audience: str) -> bool:
-    if record.status != "published":
+    if record.status != "published" or not record.is_active:
         return False
     if audience == "customer":
         return record.visibility == "public"
@@ -84,7 +89,7 @@ def _evidence(record: PolicyRecord, score: float) -> PolicyEvidence:
         score=score,
         text=record.text,
         status=record.status,
-        is_active=record.status == "published",
+        is_active=record.status == "published" and record.is_active,
     )
 
 
