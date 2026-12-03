@@ -31,6 +31,7 @@ _EVENT_FIELDS: Final = {
     ),
     "policy_generation_fallback": frozenset({"error_category", "error_type"}),
     "customer_memory_unavailable": frozenset({"error_category", "error_type"}),
+    "knowledge_gap_capture_unavailable": frozenset({"error_category", "error_type"}),
 }
 _RETRIEVAL_MODES: Final = frozenset(
     {

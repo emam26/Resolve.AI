@@ -591,6 +591,9 @@ def _synthetic_failover_fixture(
             pytest.fail("fallback must not repeat the failed provider account")
         if clock is not None:
             clock[0] += elapsed
+        if failure == "cancelled":
+            from backend.app.ai.gateway_transport import GatewayClientDisconnected
+            raise GatewayClientDisconnected("synthetic disconnect")
         if failure == "timeout":
             raise httpx.ReadTimeout("synthetic timeout", request=request)
         if failure == "network":
@@ -888,3 +891,21 @@ def test_grounded_public_cache_reuses_only_current_eligible_faq() -> None:
         assert metrics["accounted_tokens"] == 36
         assert "synthetic-key" not in json.dumps(metrics)
         assert question not in json.dumps(metrics)
+
+
+def test_disconnect_does_not_fail_over_or_mark_provider_unhealthy() -> None:
+    provider, registry, ledger, _, calls, _, clients = _synthetic_failover_fixture(
+        "cancelled", include_openrouter=True
+    )
+    try:
+        with pytest.raises(ProviderRequestError, match="cancelled"):
+            provider.generate(PROMPT)
+        assert calls == ["primary"]
+        assert registry.get("groq:primary").health_state == "HEALTHY"
+        assert ledger.snapshot("account:groq").tokens_used >= 256
+        assert ledger.snapshot("account:groq").in_flight == 0
+        assert ledger.snapshot("account:gemini").requests_used == 0
+        assert provider.monitoring_snapshot()["runtime"]["providers"]["groq"]["cancelled"] == 1
+    finally:
+        for client in clients:
+            client.close()

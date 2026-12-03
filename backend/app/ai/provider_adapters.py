@@ -9,6 +9,7 @@ provider response bodies.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import ipaddress
 import json
@@ -20,7 +21,11 @@ from typing import Any, Collection, Literal, Mapping, Protocol, Sequence
 from urllib.parse import quote, urlsplit
 
 import httpx
+from anyio import from_thread
 
+from backend.app.ai.gateway_transport import (
+    GatewayClientDisconnected, disconnect_check, post_with_deadline,
+)
 from backend.app.ai.generation import (
     AuthorizedPolicyEvidence,
     GeneratedPolicyAnswer,
@@ -413,6 +418,8 @@ class _HTTPProvider:
         self.max_output_tokens = max_output_tokens
         self._client = client or httpx.Client()
         self._owns_client = client is None
+        self._async_client: httpx.AsyncClient | None = None
+        self._async_loop = None
         # Preserve request-specific accounting across synchronous worker threads.
         self._request_state = local()
 
@@ -435,11 +442,14 @@ class _HTTPProvider:
     def generate_with_timeout(self, prompt: PolicyAnswerPrompt, timeout_seconds: float) -> object:
         """Apply a per-dispatch HTTP timeout without changing shared settings."""
         previous = getattr(self._request_state, "timeout", None)
+        previous_deadline = getattr(self._request_state, "deadline", None)
         self._request_state.timeout = min(timeout_seconds, self.timeout_seconds)
+        self._request_state.deadline = perf_counter() + self._request_state.timeout
         try:
             return self.generate(prompt)
         finally:
             self._request_state.timeout = previous
+            self._request_state.deadline = previous_deadline
 
     def _begin_request(self, prompt: PolicyAnswerPrompt) -> None:
         self.last_usage = None
@@ -474,15 +484,49 @@ class _HTTPProvider:
         if self._owns_client:
             self._client.close()
 
+    async def aclose(self) -> None:
+        if self._async_client is not None:
+            await self._async_client.aclose()
+            self._async_client = None
+            self._async_loop = None
+        self.close()
+
+    async def _post_async(self, url, headers, payload, timeout_seconds, check):
+        loop = asyncio.get_running_loop()
+        if self._async_client is None:
+            self._async_client = httpx.AsyncClient(
+                limits=httpx.Limits(max_connections=64, max_keepalive_connections=16)
+            )
+            self._async_loop = loop
+        elif self._async_loop is not loop:
+            raise ProviderConfigurationError("gateway transport event loop changed")
+        return await post_with_deadline(
+            self._async_client, url, headers, payload, timeout_seconds, check
+        )
+
     def _post(self, url: str, *, headers: Mapping[str, str], payload: Mapping[str, Any]) -> dict[str, Any]:
         try:
-            response = self._client.post(
-                url,
-                headers=dict(headers),
-                json=dict(payload),
-                timeout=getattr(self._request_state, "timeout", None) or self.timeout_seconds,
-            )
-        except httpx.TimeoutException as error:
+            timeout = getattr(self._request_state, "timeout", None) or self.timeout_seconds
+            check = disconnect_check.get()
+            deadline = getattr(self._request_state, "deadline", None)
+            if self._owns_client and check is not None and deadline is not None:
+                remaining = min(timeout, deadline - perf_counter())
+                if remaining <= 0:
+                    raise TimeoutError("gateway dispatch deadline exhausted")
+                # The FastAPI route runs the synchronous service in an AnyIO
+                # worker. Return to the server loop for pooled async HTTP.
+                response = from_thread.run(
+                    self._post_async, url, dict(headers), dict(payload), remaining, check
+                )
+            else:
+                # Existing injectable synchronous transports and isolated
+                # evaluation clients keep their established mock contract.
+                response = self._client.post(
+                    url, headers=dict(headers), json=dict(payload), timeout=timeout
+                )
+        except (GatewayClientDisconnected, asyncio.CancelledError) as error:
+            raise self._request_error("cancelled") from error
+        except (TimeoutError, httpx.TimeoutException) as error:
             raise self._request_error("timeout") from error
         except httpx.HTTPError as error:
             raise self._request_error("unavailable") from error
@@ -881,6 +925,11 @@ class RoutedPolicyAnswerProvider:
         self._runtime = GatewayRuntime()
         self._public_cache = PublicPolicyCache() if enable_public_cache and execution_mode == "customer" else None
 
+    async def aclose(self) -> None:
+        for adapter in self._adapters.values():
+            if isinstance(adapter, _HTTPProvider):
+                await adapter.aclose()
+
     def monitoring_snapshot(self) -> dict:
         return {
             "cache_enabled": self._public_cache is not None,
@@ -1121,6 +1170,9 @@ class RoutedPolicyAnswerProvider:
                 output = adapter.generate(prompt)
         except ProviderRequestError as error:
             self.last_usage = error.usage or getattr(adapter, "last_usage", None)
+            if error.kind == "cancelled":
+                self._router.report_cancelled(decision)
+                raise
             actual_tokens = (
                 None
                 if self.last_usage is None or self.last_usage.usage_unknown

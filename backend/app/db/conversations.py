@@ -598,7 +598,16 @@ class ConversationRepository:
                     order_id=None if conversation is None else conversation.order_id,
                     created_at=created_at,
                 )
-        return self.get(conversation_id)
+        snapshot = self.get(conversation_id)
+        if snapshot is None:
+            return None
+        return replace(
+            snapshot,
+            appended_message=StoredMessage(
+                message_id=message_id, author_type=author_type,
+                content=content, created_at=_utc(created_at),
+            ),
+        )
 
     def append_message_unless_state(
         self,

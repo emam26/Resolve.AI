@@ -104,7 +104,7 @@ def build_trusted_evaluation_provider(
         raise ProviderConfigurationError("synthetic evaluation requires local PostgreSQL")
 
     registry = ModelRegistry(configured_database_url, initialize_schema=False)
-    quota = QuotaLedger(configured_database_url)
+    quota = QuotaLedger(configured_database_url, reconcile_on_startup=False)
     models = tuple(
         model
         for model in registry.list()

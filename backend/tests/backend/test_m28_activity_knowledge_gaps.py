@@ -272,3 +272,83 @@ def test_support_and_refund_actions_write_a_content_free_unified_activity_stream
         assert sentinel not in json_events
     assert all(event["conversation_id"] for event in events)
     assert all(event["order_id"] == "order_1001" for event in events)
+
+
+def _interleave_after_guarded_append(repository, monkeypatch):
+    """Deterministically simulate another commit before transcript refresh."""
+    original_append = repository.append_message_if_state
+    append_customer = repository.append_message_unless_state
+    original_get = repository.get
+    pending = False
+
+    def append_with_interleaving(*args, **kwargs):
+        nonlocal pending
+        pending = True
+        try:
+            return original_append(*args, **kwargs)
+        finally:
+            pending = False
+
+    def get_with_interleaving(conversation_id):
+        nonlocal pending
+        if pending:
+            pending = False
+            append_customer(
+                conversation_id,
+                excluded_state="RESOLVED",
+                author_type="customer",
+                content="Later concurrent customer message",
+                created_at=datetime.now(timezone.utc),
+            )
+        return original_get(conversation_id)
+
+    monkeypatch.setattr(repository, "append_message_if_state", append_with_interleaving)
+    monkeypatch.setattr(repository, "get", get_with_interleaving)
+    return original_get
+
+
+def test_assistant_response_identifies_its_own_committed_message(monkeypatch):
+    client = _client(SupportedRetriever())
+    customer = _login(client, "customer_001")
+    repository = client.app.state.service._repository
+    original_get = _interleave_after_guarded_append(repository, monkeypatch)
+
+    conversation_id, body = _create_message(client, customer, "What is the return window?")
+    messages = original_get(conversation_id).messages
+    assert messages[-1].author_type == "customer"
+    assistant = body["assistant_reply"]
+    assert assistant is not None
+    assert assistant["author_type"] == "assistant"
+    assert assistant["message_id"] == messages[-2].message_id
+    assert assistant["content"] == messages[-2].content
+    assert body["citation_ids"] == ["evidence-1"]
+
+
+def test_staff_response_identifies_its_own_committed_message(monkeypatch):
+    client = _client()
+    customer = _login(client, "customer_001")
+    support = _login(client, "support_001")
+    conversation_id = client.post(
+        "/api/v1/conversations", headers=customer,
+        json={"channel": "widget", "order_id": "order_1001"},
+    ).json()["conversation_id"]
+    assert client.post(
+        f"/api/v1/conversations/{conversation_id}/handoff", headers=customer
+    ).status_code == 200
+    assert client.post(
+        f"/api/v1/support/conversations/{conversation_id}/claim", headers=support
+    ).status_code == 200
+    repository = client.app.state.service._repository
+    original_get = _interleave_after_guarded_append(repository, monkeypatch)
+
+    response = client.post(
+        f"/api/v1/support/conversations/{conversation_id}/messages",
+        headers=support, json={"content": "Staff's own committed response"},
+    )
+    assert response.status_code == 201
+    messages = original_get(conversation_id).messages
+    assert messages[-1].author_type == "customer"
+    message = response.json()["message"]
+    assert message["author_type"] == "staff"
+    assert message["content"] == "Staff's own committed response"
+    assert message["message_id"] == messages[-2].message_id

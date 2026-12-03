@@ -136,7 +136,7 @@ class GatewayRuntime:
             return
         if result not in {
             "ok", "rate_limited", "timeout", "unavailable", "http_error",
-            "auth", "invalid_response", "provider",
+            "auth", "invalid_response", "provider", "cancelled",
         }:
             result = "provider"
         elapsed = round(max(0.0, elapsed_ms), 2) if isfinite(elapsed_ms) else 0.0
@@ -145,7 +145,8 @@ class GatewayRuntime:
             counts = self._provider_counts.setdefault(provider, Counter())
             counts["attempts"] += 1
             counts["transport_successes"] += int(result == "ok")
-            counts["failures"] += int(result != "ok")
+            counts["failures"] += int(result not in {"ok", "cancelled"})
+            counts["cancelled"] += int(result == "cancelled")
             counts["rate_limits"] += int(result == "rate_limited")
             counts["accounted_tokens"] += tokens
             counts["unknown_usage_attempts"] += int(not usage_known)
@@ -192,7 +193,7 @@ class GatewayRuntime:
                     provider: {
                         **{key: counts[key] for key in (
                             "attempts", "transport_successes", "failures", "rate_limits",
-                            "accounted_tokens", "unknown_usage_attempts",
+                            "accounted_tokens", "unknown_usage_attempts", "cancelled",
                         )},
                         "p95_attempt_ms": _percentile95(self._provider_latencies[provider]),
                         "latency_sample_count": len(self._provider_latencies[provider]),

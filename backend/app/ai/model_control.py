@@ -1548,6 +1548,8 @@ class AdaptiveModelRouter:
                 for model in account_models
             ):
                 breaker = "open"
+            elif any(model.health_state == "RATE_LIMITED" for model in account_models):
+                breaker = "open_or_awaiting_probe"
             elif any(model.health_state == "HEALTHY" and model.lifecycle == "ACTIVE" for model in matching):
                 breaker = "closed"
             elif any(
@@ -1729,6 +1731,14 @@ class AdaptiveModelRouter:
                 decision.model_key, decision.reservation.reservation_id, success=None
             )
         self._quota.release(decision.reservation)
+
+    def report_cancelled(self, decision: RouteDecision) -> None:
+        """Unknown usage remains charged; disconnect is not provider failure."""
+        self._quota.complete(decision.reservation, decision.reservation.estimated_tokens)
+        if decision.recovery_probe:
+            self._registry.finish_recovery_probe(
+                decision.model_key, decision.reservation.reservation_id, success=None
+            )
 
     def report_success(
         self,

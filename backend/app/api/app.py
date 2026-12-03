@@ -13,6 +13,8 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.concurrency import run_in_threadpool
+from backend.app.ai.gateway_transport import disconnect_check
 
 from backend.app.contracts import (
     AppendMessageRequest,
@@ -583,6 +585,8 @@ def create_app(
     app.state.service = service
     app.state.policy_retriever = configured_policy_retriever
     app.state.response_provider = configured_response_provider
+    if isinstance(configured_response_provider, RoutedPolicyAnswerProvider):
+        app.add_event_handler("shutdown", configured_response_provider.aclose)
     app.state.commerce_repository = configured_commerce_repository
     app.state.production_auth = production_auth
 
@@ -1547,6 +1551,7 @@ def create_app(
     async def append_message(
         conversation_id: str,
         request: AppendMessageRequest,
+        http_request: Request,
         authorization: str | None = Header(default=None),
     ):
         actor = current_actor(authorization)
@@ -1555,7 +1560,19 @@ def create_app(
         if not request.content.strip():
             return _error(422, "message_required", "A message is required.")
         try:
-            response = service.append_message(conversation_id, request.content, actor)
+            if (
+                isinstance(configured_response_provider, RoutedPolicyAnswerProvider)
+                and is_postgresql_url(configured_database_url)
+            ):
+                token = disconnect_check.set(http_request.is_disconnected)
+                try:
+                    response = await run_in_threadpool(
+                        service.append_message, conversation_id, request.content, actor
+                    )
+                finally:
+                    disconnect_check.reset(token)
+            else:
+                response = service.append_message(conversation_id, request.content, actor)
         except ConversationStateConflict as exc:
             return _error(409, "conversation_state_conflict", str(exc))
         if response is None:
