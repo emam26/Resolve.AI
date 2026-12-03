@@ -650,6 +650,8 @@ class InMemoryResolveService:
             state="AI_ACTIVE",
             order_id=request.order_id,
             created_at=MESSAGE_TIMESTAMP,
+            audit_actor_id=actor.actor_id,
+            audit_actor_role=actor.role,
         )
         return self._customer_summary(record)
 
@@ -681,6 +683,9 @@ class InMemoryResolveService:
             author_type="customer",
             content=content,
             created_at=MESSAGE_TIMESTAMP,
+            audit_actor_id=actor.actor_id,
+            audit_actor_role=actor.role,
+            audit_action="customer_message_received",
         )
         if updated is None:
             raise ConversationStateConflict("resolved conversations are read-only")
@@ -745,6 +750,9 @@ class InMemoryResolveService:
                 author_type="assistant",
                 content=investigation.answer,
                 created_at=MESSAGE_TIMESTAMP,
+                audit_actor_id="resolveai-system",
+                audit_actor_role="system",
+                audit_action="assistant_reply_sent",
             )
             if with_assistant is None:
                 current = self._repository.get(conversation_id)
@@ -805,6 +813,9 @@ class InMemoryResolveService:
             conversation_id,
             expected_state="AI_ACTIVE",
             new_state="HANDOFF_QUEUED",
+            audit_actor_id=actor.actor_id,
+            audit_actor_role=actor.role,
+            audit_action="human_handoff_requested",
         )
         if updated is None:
             raise ConversationStateConflict("handoff state changed concurrently")
@@ -894,6 +905,9 @@ class InMemoryResolveService:
             expected_state="HANDOFF_QUEUED",
             new_state="HUMAN_ACTIVE",
             assigned_staff_id=actor.actor_id,
+            audit_actor_id=actor.actor_id,
+            audit_actor_role=actor.role,
+            audit_action="conversation_claimed",
         )
         if updated is None:
             raise ConversationStateConflict("conversation was already claimed")
@@ -917,6 +931,9 @@ class InMemoryResolveService:
             author_type="staff",
             content=content,
             created_at=MESSAGE_TIMESTAMP,
+            audit_actor_id=actor.actor_id,
+            audit_actor_role=actor.role,
+            audit_action="staff_reply_sent",
         )
         if updated is None:
             raise ConversationStateConflict("staff reply state changed concurrently")
@@ -946,6 +963,9 @@ class InMemoryResolveService:
             conversation_id,
             expected_state="HUMAN_ACTIVE",
             new_state="RESOLVED",
+            audit_actor_id=actor.actor_id,
+            audit_actor_role=actor.role,
+            audit_action="conversation_resolved",
         )
         if updated is None:
             raise ConversationStateConflict("conversation state changed concurrently")
@@ -1000,6 +1020,7 @@ class InMemoryResolveService:
             reason=reason,
             idempotency_key=idempotency_key,
             requested_by=actor.actor_id,
+            requested_by_role=actor.role,
         )
         if stored is None:
             raise ConversationStateConflict("refund request state changed concurrently")
@@ -1059,6 +1080,7 @@ class InMemoryResolveService:
             ),
             decided_by=actor.actor_id,
             decision_note=clean_note,
+            decided_by_role=actor.role,
         )
         if updated is None:
             raise ConversationStateConflict("refund state changed concurrently")

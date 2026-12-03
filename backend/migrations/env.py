@@ -9,6 +9,10 @@ from sqlalchemy import engine_from_config, pool
 
 from backend.app.db.conversations import Base as ConversationBase
 from backend.app.db.refunds import RefundRow  # noqa: F401 - register shared metadata
+from backend.app.db.operations import (  # noqa: F401 - register shared metadata
+    KnowledgeGapRow,
+    OperationalActivityRow,
+)
 from backend.app.db.policies import (  # noqa: F401 - register shared metadata
     PolicyAuditRow,
     PolicyIndexRow,

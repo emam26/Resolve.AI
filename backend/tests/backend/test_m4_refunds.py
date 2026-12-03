@@ -8,6 +8,7 @@ from backend.app.services.in_memory import (
     ForbiddenOperation,
     REFUND_APPROVER_ACTOR_ID,
 )
+from backend.app.db.operations import OperationalRepository
 
 
 def _login(client: TestClient, actor_id: str) -> str:
@@ -83,6 +84,30 @@ def test_refund_request_is_authorized_limited_and_idempotent() -> None:
     )
     assert changed.status_code == 409
     assert changed.json()["error"]["code"] == "idempotency_conflict"
+
+
+def test_real_workflow_records_single_refund_activity_on_retries() -> None:
+    app = create_app(database_url="sqlite+pysqlite:///:memory:")
+    client = TestClient(app)
+    conversation_id, _, support = _human_active_conversation(client)
+    created = _refund_request(client, conversation_id, support)
+    assert created.status_code == 201
+    assert _refund_request(client, conversation_id, support).status_code == 200
+    approver = _login(client, REFUND_APPROVER_ACTOR_ID)
+    refund_id = created.json()["refund_id"]
+    response = client.post(f"/api/v1/refunds/{refund_id}/approve",
+                           headers={"Authorization": f"Bearer {approver}"},
+                           json={"note": "External action remains required"})
+    assert response.status_code == 200
+    events = OperationalRepository("sqlite+pysqlite:///:memory:", engine=app.state.service._repository._engine).list_activity(limit=100)
+    actions = [event.action for event in events if event.conversation_id == conversation_id]
+    for action in ("conversation_created", "human_handoff_requested", "conversation_claimed",
+                   "refund_review_requested", "refund_approved"):
+        assert actions.count(action) == 1
+    request_event = next(event for event in events if event.action == "refund_review_requested")
+    approval_event = next(event for event in events if event.action == "refund_approved")
+    assert (request_event.actor_id, request_event.actor_role) == ("support_001", "support_agent")
+    assert (approval_event.actor_id, approval_event.actor_role) == (REFUND_APPROVER_ACTOR_ID, "refund_approver")
 
 
 def test_refund_review_requires_approver_and_separation_of_duties() -> None:

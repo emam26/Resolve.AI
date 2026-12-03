@@ -85,7 +85,7 @@ RESOLVEAI_PRODUCTION_AUTH_ENABLED=true
 RESOLVEAI_PRODUCTION_AUTH_USERS_JSON=<private JSON of provisioned scrypt hashes>
 RESOLVEAI_PRODUCTION_SESSION_TTL_SECONDS=3600
 RESOLVEAI_TRUSTED_PROXY_IPS=<only the explicitly trusted proxy CIDRs>
-RESOLVEAI_SUPPORTED_ALEMBIC_HEAD=20261124_10
+RESOLVEAI_SUPPORTED_AMBIC_HEAD=20261202_12
 RESOLVEAI_POLICY_RETRIEVAL=semantic
 RESOLVEAI_SENTENCE_TRANSFORMER_MODEL=sentence-transformers/all-MiniLM-L6-v2
 RESOLVEAI_EXTERNAL_INFERENCE_ENABLED=false
@@ -170,7 +170,7 @@ When provisioned production authentication uses PostgreSQL, sessions and
 admission windows are shared and revocable across app instances. SQLite/demo
 mode intentionally remains process-local and synthetic-only. `/readyz` fails
 closed when PostgreSQL is unavailable, any required table is missing, or
-`alembic_version` is not `20261124_10`; it never runs a migration. A hosted
+`alembic_version` is not `20261202_12`; it never runs a migration. A hosted
 deployment still needs an explicit PostgreSQL connection and browser
 cross-origin validation before claiming readiness.
 

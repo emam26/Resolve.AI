@@ -16,10 +16,13 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
+    Text,
     UniqueConstraint,
     create_engine,
+    func,
     inspect,
     insert,
     select,
@@ -33,7 +36,7 @@ from sqlalchemy.pool import StaticPool
 
 
 DEFAULT_DATABASE_URL: Final = "sqlite+pysqlite:///:memory:"
-SUPPORTED_ALEMBIC_HEAD: Final = "20261124_10"
+SUPPORTED_ALEMBIC_HEAD: Final = "20261202_12"
 REQUIRED_POSTGRES_TABLES: Final = frozenset(
     {
         "alembic_version",
@@ -54,6 +57,9 @@ REQUIRED_POSTGRES_TABLES: Final = frozenset(
         "ai_quota_reservations",
         "auth_sessions",
         "auth_admission_windows",
+        "internal_notes",
+        "operational_activity_log",
+        "knowledge_gaps",
     }
 )
 _UNSET = object()
@@ -109,10 +115,48 @@ class MessageRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class InternalNoteRow(Base):
+    __tablename__ = "internal_notes"
+    __table_args__ = (
+        CheckConstraint(
+            "length(content) BETWEEN 1 AND 2000 AND length(trim(content)) >= 1",
+            name="ck_internal_notes_content_length",
+        ),
+        Index(
+            "ix_internal_notes_conversation_created",
+            "conversation_id",
+            "created_at",
+            "note_id",
+        ),
+    )
+
+    note_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey(
+            "conversations.conversation_id",
+            ondelete="CASCADE",
+            name="fk_internal_notes_conversation",
+        ),
+        nullable=False,
+    )
+    author_staff_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 @dataclass(frozen=True)
 class StoredMessage:
     message_id: str
     author_type: str
+    content: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class StoredInternalNote:
+    note_id: str
+    author_staff_id: str
     content: str
     created_at: datetime
 
@@ -126,6 +170,16 @@ class StoredConversation:
     order_id: str | None
     assigned_staff_id: str | None
     messages: tuple[StoredMessage, ...]
+
+
+@dataclass(frozen=True)
+class StoredCustomerConversation:
+    """Transcript-free projection for the authenticated customer's history."""
+
+    conversation_id: str
+    state: str
+    order_id: str | None
+    message_count: int
 
 
 class IdSequenceRow(Base):
@@ -156,6 +210,39 @@ def _utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def _add_activity(
+    session,
+    *,
+    actor_id: str,
+    actor_role: str,
+    action: str,
+    subject_type: str,
+    subject_id: str,
+    conversation_id: str | None,
+    order_id: str | None,
+    created_at: datetime,
+) -> None:
+    """Add metadata-only audit data to the caller's business transaction."""
+
+    # Local import avoids a module cycle: operations maps rows on this module's
+    # shared Base and calls this helper only after repository initialization.
+    from backend.app.db.operations import ActivityEventDraft, add_activity_event
+
+    add_activity_event(
+        session,
+        ActivityEventDraft(
+            actor_id=actor_id,
+            actor_role=actor_role,
+            action=action,
+            subject_type=subject_type,
+            subject_id=subject_id,
+            created_at=_utc(created_at),
+            conversation_id=conversation_id,
+            order_id=order_id,
+        ),
+    )
+
+
 class ConversationRepository:
     """Persist conversations and messages behind a small testable interface."""
 
@@ -172,6 +259,9 @@ class ConversationRepository:
         if initialize_schema is None:
             initialize_schema = self._engine.dialect.name == "sqlite"
         if initialize_schema:
+            # Register audit tables before creating the shared SQLite metadata.
+            from . import operations  # noqa: F401
+
             Base.metadata.create_all(self._engine)
         self._session_factory = sessionmaker(self._engine, expire_on_commit=False)
         try:
@@ -229,9 +319,17 @@ class ConversationRepository:
                 if value.startswith("msg_")
                 and value.removeprefix("msg_").isdigit()
             ]
+            note_values = session.scalars(select(InternalNoteRow.note_id)).all()
+            note_numbers = [
+                int(value.removeprefix("note_"))
+                for value in note_values
+                if value.startswith("note_")
+                and value.removeprefix("note_").isdigit()
+            ]
             values = {
                 "conversation": max(conversation_numbers, default=1000) + 1,
                 "message": max(message_numbers, default=1000) + 1,
+                "internal_note": max(note_numbers, default=1000) + 1,
             }
             for sequence_key, next_value in values.items():
                 statement = insert(IdSequenceRow).values(
@@ -285,6 +383,8 @@ class ConversationRepository:
         state: str,
         order_id: str | None,
         created_at: datetime,
+        audit_actor_id: str | None = None,
+        audit_actor_role: str | None = None,
     ) -> StoredConversation:
         with self._session_factory.begin() as session:
             conversation_id = f"conv_{self._allocate_number(session, 'conversation')}"
@@ -299,6 +399,18 @@ class ConversationRepository:
                     created_at=_utc(created_at),
                 )
             )
+            if audit_actor_id and audit_actor_role:
+                _add_activity(
+                    session,
+                    actor_id=audit_actor_id,
+                    actor_role=audit_actor_role,
+                    action="conversation_created",
+                    subject_type="conversation",
+                    subject_id=conversation_id,
+                    conversation_id=conversation_id,
+                    order_id=order_id,
+                    created_at=created_at,
+                )
         return self.get(conversation_id)  # type: ignore[return-value]
 
     def get(self, conversation_id: str) -> StoredConversation | None:
@@ -354,6 +466,85 @@ class ConversationRepository:
             )
         return self.get(conversation_id)
 
+    def list_internal_notes(self, conversation_id: str) -> list[StoredInternalNote]:
+        with self._session_factory() as session:
+            rows = session.scalars(
+                select(InternalNoteRow)
+                .where(InternalNoteRow.conversation_id == conversation_id)
+                .order_by(
+                    InternalNoteRow.created_at,
+                    InternalNoteRow.note_id,
+                )
+            ).all()
+            return [
+                StoredInternalNote(
+                    note_id=row.note_id,
+                    author_staff_id=row.author_staff_id,
+                    content=row.content,
+                    created_at=_utc(row.created_at),
+                )
+                for row in rows
+            ]
+
+    def append_internal_note_if_assigned_active(
+        self,
+        conversation_id: str,
+        *,
+        author_staff_id: str,
+        content: str,
+        created_at: datetime,
+    ) -> StoredInternalNote | None:
+        """Append a note only while this staff member owns an active case."""
+
+        created_at = _utc(created_at)
+        # Startup can precede the notes migration. Initialize missing sequence
+        # rows after migration rather than requiring a process restart.
+        with self._session_factory() as session:
+            missing_sequence = session.get(IdSequenceRow, "internal_note") is None
+        if missing_sequence:
+            self._initialize_sequences()
+        with self._session_factory.begin() as session:
+            state_guard = session.execute(
+                update(ConversationRow)
+                .where(
+                    ConversationRow.conversation_id == conversation_id,
+                    ConversationRow.state == "HUMAN_ACTIVE",
+                    ConversationRow.assigned_staff_id == author_staff_id,
+                )
+                .values(state="HUMAN_ACTIVE")
+            )
+            if state_guard.rowcount != 1:
+                return None
+            note_number = self._allocate_number(session, "internal_note")
+            note_id = f"note_{note_number}"
+            session.add(
+                InternalNoteRow(
+                    note_id=note_id,
+                    conversation_id=conversation_id,
+                    author_staff_id=author_staff_id,
+                    content=content,
+                    created_at=created_at,
+                )
+            )
+            conversation = session.get(ConversationRow, conversation_id)
+            _add_activity(
+                session,
+                actor_id=author_staff_id,
+                actor_role="support_agent",
+                action="internal_note_added",
+                subject_type="internal_note",
+                subject_id=note_id,
+                conversation_id=conversation_id,
+                order_id=None if conversation is None else conversation.order_id,
+                created_at=created_at,
+            )
+        return StoredInternalNote(
+            note_id=note_id,
+            author_staff_id=author_staff_id,
+            content=content,
+            created_at=created_at,
+        )
+
     def append_message_if_state(
         self,
         conversation_id: str,
@@ -362,6 +553,9 @@ class ConversationRepository:
         author_type: str,
         content: str,
         created_at: datetime,
+        audit_actor_id: str | None = None,
+        audit_actor_role: str | None = None,
+        audit_action: str | None = None,
     ) -> StoredConversation | None:
         """Append only while the conversation remains in the expected state."""
 
@@ -379,9 +573,10 @@ class ConversationRepository:
             if state_guard.rowcount != 1:
                 return None
             message_number = self._allocate_number(session, "message")
+            message_id = f"msg_{message_number}"
             session.add(
                 MessageRow(
-                    message_id=f"msg_{message_number}",
+                    message_id=message_id,
                     conversation_id=conversation_id,
                     sequence_number=message_number,
                     author_type=author_type,
@@ -389,6 +584,19 @@ class ConversationRepository:
                     created_at=_utc(created_at),
                 )
             )
+            if audit_actor_id and audit_actor_role and audit_action:
+                conversation = session.get(ConversationRow, conversation_id)
+                _add_activity(
+                    session,
+                    actor_id=audit_actor_id,
+                    actor_role=audit_actor_role,
+                    action=audit_action,
+                    subject_type="message",
+                    subject_id=message_id,
+                    conversation_id=conversation_id,
+                    order_id=None if conversation is None else conversation.order_id,
+                    created_at=created_at,
+                )
         return self.get(conversation_id)
 
     def append_message_unless_state(
@@ -399,6 +607,9 @@ class ConversationRepository:
         author_type: str,
         content: str,
         created_at: datetime,
+        audit_actor_id: str | None = None,
+        audit_actor_role: str | None = None,
+        audit_action: str | None = None,
     ) -> StoredConversation | None:
         """Append while the conversation is not in an immutable state.
 
@@ -421,9 +632,10 @@ class ConversationRepository:
             if state_guard.rowcount != 1:
                 return None
             message_number = self._allocate_number(session, "message")
+            message_id = f"msg_{message_number}"
             session.add(
                 MessageRow(
-                    message_id=f"msg_{message_number}",
+                    message_id=message_id,
                     conversation_id=conversation_id,
                     sequence_number=message_number,
                     author_type=author_type,
@@ -431,6 +643,19 @@ class ConversationRepository:
                     created_at=_utc(created_at),
                 )
             )
+            if audit_actor_id and audit_actor_role and audit_action:
+                conversation = session.get(ConversationRow, conversation_id)
+                _add_activity(
+                    session,
+                    actor_id=audit_actor_id,
+                    actor_role=audit_actor_role,
+                    action=audit_action,
+                    subject_type="message",
+                    subject_id=message_id,
+                    conversation_id=conversation_id,
+                    order_id=None if conversation is None else conversation.order_id,
+                    created_at=created_at,
+                )
         return self.get(conversation_id)
 
     def transition(
@@ -440,6 +665,9 @@ class ConversationRepository:
         expected_state: str,
         new_state: str,
         assigned_staff_id: str | None | object = _UNSET,
+        audit_actor_id: str | None = None,
+        audit_actor_role: str | None = None,
+        audit_action: str | None = None,
     ) -> StoredConversation | None:
         values: dict[str, object] = {"state": new_state}
         if assigned_staff_id is not _UNSET:
@@ -455,6 +683,19 @@ class ConversationRepository:
             )
             if result.rowcount != 1:
                 return None
+            if audit_actor_id and audit_actor_role and audit_action:
+                conversation = session.get(ConversationRow, conversation_id)
+                _add_activity(
+                    session,
+                    actor_id=audit_actor_id,
+                    actor_role=audit_actor_role,
+                    action=audit_action,
+                    subject_type="conversation",
+                    subject_id=conversation_id,
+                    conversation_id=conversation_id,
+                    order_id=None if conversation is None else conversation.order_id,
+                    created_at=datetime.now(timezone.utc),
+                )
         return self.get(conversation_id)
 
     def list_support(self) -> list[StoredConversation]:
@@ -476,6 +717,46 @@ class ConversationRepository:
                 )
             ).all()
             return [self._snapshot(session, row) for row in rows]
+
+    def list_for_customer(
+        self, customer_id: str, *, limit: int = 20
+    ) -> list[StoredCustomerConversation]:
+        """Return bounded metadata/counts only; never load transcript bodies."""
+
+        owner = customer_id.strip()
+        if not owner or len(owner) > 128 or "\x00" in owner:
+            raise ValueError("customer_id must be a bounded non-empty identifier")
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        message_count = (
+            select(func.count(MessageRow.message_id))
+            .where(MessageRow.conversation_id == ConversationRow.conversation_id)
+            .scalar_subquery()
+        )
+        with self._session_factory() as session:
+            rows = session.execute(
+                select(
+                    ConversationRow.conversation_id,
+                    ConversationRow.state,
+                    ConversationRow.order_id,
+                    message_count.label("message_count"),
+                )
+                .where(ConversationRow.owner_customer_id == owner)
+                .order_by(
+                    ConversationRow.created_at.desc(),
+                    ConversationRow.conversation_id.desc(),
+                )
+                .limit(min(limit, 20))
+            ).mappings().all()
+            return [
+                StoredCustomerConversation(
+                    conversation_id=row["conversation_id"],
+                    state=row["state"],
+                    order_id=row["order_id"],
+                    message_count=int(row["message_count"]),
+                )
+                for row in rows
+            ]
 
     @staticmethod
     def _allocate_number(session, sequence_key: str) -> int:
