@@ -15,6 +15,7 @@ import {
 import { Icon, PageHeading, type Surface } from './DesignShell';
 import PolicyPreview from './PolicyPreview';
 import EvaluationReport from './EvaluationReport';
+import AiGatewayMonitor from './AiGatewayMonitor';
 
 type LoadingAction = 'cases' | 'order' | 'catalog' | 'document' | 'audit';
 
@@ -315,6 +316,20 @@ export default function ExtraSurface({
               : <Empty title="No source selected" description="Select a catalog record to inspect its sections." icon="flask" />}
         </Panel>
       </div>
+    </>;
+  }
+
+  if (surface === 'ai-gateway') {
+    return <>
+      <PageHeading title="AI Gateway" subtitle="Provider routing, capacity and validated answer performance · read-only" />
+      {session?.actor.role === 'merchant_admin'
+        ? <AiGatewayMonitor key={session.session_id} sessionId={session.session_id} />
+        : <Panel title="Merchant admin access required" subtitle="Gateway metrics are restricted to authorized administrators.">
+            {!session && <button className="btn primary" type="button" onClick={startSession} disabled={starting}>
+              {starting ? "Starting workspace session…" : "Start Demo Workspace session"}
+            </button>}
+            {notice && <div className="flag warning" role="alert">{notice}</div>}
+          </Panel>}
     </>;
   }
 

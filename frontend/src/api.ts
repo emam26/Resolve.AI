@@ -90,6 +90,98 @@ export interface PolicyPreviewResponse {
   citation_ids: string[];
 }
 
+export interface GatewayQuotaWindow {
+  scope_key: string;
+  request_limit: number;
+  token_limit: number;
+  concurrency_limit: number;
+  requests_used: number;
+  tokens_used: number;
+  in_flight: number;
+  reset_at: string;
+}
+
+export interface GatewayModelStatus {
+  model_id: string;
+  lifecycle: string;
+  health: string;
+  free_eligible: boolean | null;
+  privacy_eligible: boolean;
+  evaluation_version: string | null;
+  cooldown_until: string | null;
+}
+
+export interface GatewayProviderStatus {
+  provider: string;
+  priority: number;
+  enabled_in_config: boolean;
+  credential_present: boolean;
+  verified_limits_configured: boolean;
+  breaker: string;
+  models: GatewayModelStatus[];
+  windows: { minute: GatewayQuotaWindow | null; day: GatewayQuotaWindow | null };
+}
+
+export interface GatewayProviderMetrics {
+  attempts: number;
+  transport_successes: number;
+  failures: number;
+  rate_limits: number;
+  accounted_tokens: number;
+  unknown_usage_attempts: number;
+  cancelled: number;
+  p95_attempt_ms: number | null;
+  latency_sample_count: number;
+}
+
+export interface GatewayAttempt {
+  time_utc: string;
+  correlation_id: string | null;
+  provider: string;
+  result: string;
+  elapsed_ms: number;
+  accounted_tokens: number;
+  usage_known: boolean;
+  ordinal: number;
+  recovery_probe: boolean;
+}
+
+export interface GatewayRuntimeSnapshot {
+  scope: "process_since_start";
+  since_utc: string;
+  requests: number;
+  accepted: number;
+  unaccepted: number;
+  attempts: number;
+  accounted_tokens: number;
+  unknown_usage_attempts: number;
+  alternate_attempts: number;
+  failover_requests: number;
+  failover_accepted: number;
+  cache_hit: number;
+  cache_shared: number;
+  cache_miss: number;
+  cache_bypass: number;
+  p95_gateway_ms: number | null;
+  latency_sample_count: number;
+  providers: Record<string, GatewayProviderMetrics>;
+  recent_attempts: GatewayAttempt[];
+}
+
+export interface GatewayMonitorSnapshot {
+  status: "disabled" | "unavailable" | "configured";
+  generated_at: string;
+  dispatch_budget_seconds: number;
+  max_attempts: number;
+  cache_enabled: boolean;
+  runtime: GatewayRuntimeSnapshot | null;
+  providers: GatewayProviderStatus[];
+}
+
+export function getGatewayMonitor(sessionId: string, signal?: AbortSignal): Promise<GatewayMonitorSnapshot> {
+  return requestJson<GatewayMonitorSnapshot>("/api/v1/workspace/ai-gateway", { signal }, sessionId);
+}
+
 export interface EvaluationReportResponse {
   status: "current" | "historical" | "unavailable";
   report: null | {

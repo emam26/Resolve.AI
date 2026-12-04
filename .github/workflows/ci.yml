@@ -45,16 +45,6 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
 
-      # Temporary next-release verification: only the ephemeral CI checkout
-      # receives the dashboard patch. dev/main remain backend-only until the
-      # owner merges the backend PR and the lead applies the second release.
-      - name: Apply staged admin gateway dashboard
-        working-directory: .
-        run: |
-          git apply --check dev/04/implementations/03-admin-gateway-dashboard.patch
-          git apply dev/04/implementations/03-admin-gateway-dashboard.patch
-      - run: npm run typecheck
-      - run: npm run build
       - run: npx playwright install --with-deps chromium
       - name: Mock-only admin gateway browser checks (demo)
         run: npx playwright test --config=playwright.gateway.config.ts
@@ -64,6 +54,17 @@ jobs:
         run: npx playwright test --config=playwright.gateway.config.ts
         env:
           VITE_AUTH_MODE: production
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install backend dependencies for real gateway browser test
+        working-directory: .
+        run: python -m pip install -r backend/requirements.txt
+      - name: Real isolated gateway UI and API authorization check
+        run: npx playwright test --config=playwright.config.ts ai-gateway.integration.spec.ts
+        env:
+          RESOLVEAI_PYTHON: python
+          VITE_AUTH_MODE: demo
 
   postgres:
     runs-on: ubuntu-latest

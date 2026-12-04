@@ -1,4 +1,5 @@
 export const icons: Record<string,string> = {
+  "activity": "<path d=\"M2 12h5l3-8 4 16 3-8h5\"/>",
   "grid": "<rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\" rx=\"1\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1\"/>",
   "inbox": "<rect x=\"3\" y=\"4\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M3 13h5l2 3h4l2-3h5\"/>",
   "bag": "<path d=\"M5 8h14l-1 13H6L5 8Z\"/><path d=\"M9 9V6a3 3 0 0 1 6 0v3\"/>",
