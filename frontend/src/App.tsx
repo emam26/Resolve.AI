@@ -85,7 +85,7 @@ function formatCents(value: number): string {
 const rolePages: Record<string, Surface[]> = {
   support_agent: ["overview","support","tickets","orders","knowledge"],
   refund_approver: ["overview","refunds","knowledge"],
-  merchant_admin: ["overview","knowledge","playground","evaluations","onboarding","integrations","team","audit","settings"],
+  merchant_admin: ["overview","knowledge","playground","evaluations","ai-gateway","onboarding","integrations","team","audit","settings"],
   customer: [],
 };
 const inboxFilters = ["All", "Handoff", "Human", "AI"] as const;
@@ -860,7 +860,7 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
           </section>
         </section>;
   if(widgetOnly)return <main className="standalone-widget">{customerView}</main>;
-  return <DesignShell allowed={allowed} production={!!productionIdentity} surface={activeSurface} navigate={navigateSurface} actor={activeSurface==='support'?staffSession?.actor.display_name:activeSurface==='refunds'?approverSession?.actor.display_name:activeSurface==='widget-preview'?session?.actor.display_name:workspaceSession?.actor.display_name} handoffs={staffSession?supportInbox.filter(c=>c.state==='HANDOFF_QUEUED').length:undefined} pending={approverSession?refunds.filter(r=>r.state==='PENDING_REVIEW').length:undefined}>
+  return <DesignShell allowed={allowed} showGateway={workspaceSession?.actor.role === "merchant_admin"} production={!!productionIdentity} surface={activeSurface} navigate={navigateSurface} actor={activeSurface==='support'?staffSession?.actor.display_name:activeSurface==='refunds'?approverSession?.actor.display_name:activeSurface==='widget-preview'?session?.actor.display_name:workspaceSession?.actor.display_name} handoffs={staffSession?supportInbox.filter(c=>c.state==='HANDOFF_QUEUED').length:undefined} pending={approverSession?refunds.filter(r=>r.state==='PENDING_REVIEW').length:undefined}>
     {activeSurface === "widget-preview" && <section className="widget-preview-page" aria-labelledby="widget-preview-title">
       <header className="operations-heading">
         <h1 className="heading" id="widget-preview-title">Customer widget preview</h1>

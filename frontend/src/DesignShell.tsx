@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { icons } from "./icons";
 export const groups = [
   ["Operations", [["overview","Overview","grid"],["support","Conversations","inbox"],["tickets","Support tickets","receipt"],["refunds","Refund approvals","shield"],["orders","Orders","bag"]]],
-  ["AI & Knowledge", [["knowledge","Knowledge base","book"],["playground","Retrieval playground","flask"],["evaluations","AI evaluations","check"]]],
+  ["AI & Knowledge", [["knowledge","Knowledge base","book"],["playground","Retrieval playground","flask"],["evaluations","AI evaluations","check"],["ai-gateway","AI Gateway","activity"]]],
   ["Setup & Governance", [["onboarding","Merchant onboarding","store"],["integrations","Store integration","plug"],["widget-preview","Customer widget","chat"],["team","Team & access","users"],["audit","Audit history","history"],["settings","Workspace settings","settings"]]],
 ] as const;
 export type Surface = typeof groups[number][1][number][0];
@@ -49,7 +49,7 @@ export function messageAuthorLabel(authorType:string, production=false):string {
   if (!production) return authorType;
   return ({customer: "You", assistant: "ResolveAI", staff: "Support"} as Record<string,string>)[authorType] ?? authorType;
 }
-export function DesignShell({surface,navigate,children,actor,handoffs,pending,allowed,production}:{surface:Surface;navigate:(s:Surface)=>void;children:ReactNode;actor?:string;handoffs?:number;pending?:number;allowed?:Surface[];production?:boolean}) {
+export function DesignShell({surface,navigate,children,actor,handoffs,pending,allowed,production,showGateway=false}:{surface:Surface;navigate:(s:Surface)=>void;children:ReactNode;actor?:string;handoffs?:number;pending?:number;allowed?:Surface[];production?:boolean;showGateway?:boolean}) {
   const [mobile, setMobile] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -95,7 +95,7 @@ export function DesignShell({surface,navigate,children,actor,handoffs,pending,al
         </div>
         <nav aria-label="Application surfaces">
           {groups.map(([group, items]) => {
-            const visible = items.filter(([id]) => !allowed || allowed.includes(id));
+            const visible = items.filter(([id]) => (!allowed || allowed.includes(id)) && (id !== "ai-gateway" || showGateway));
             return visible.length > 0 && <div key={group}>
               <div className="navlabel">{group}</div>
               {visible.map(([id, label, icon]) => {
