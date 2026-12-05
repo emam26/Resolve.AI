@@ -586,7 +586,7 @@ def create_app(
     app.state.policy_retriever = configured_policy_retriever
     app.state.response_provider = configured_response_provider
     if isinstance(configured_response_provider, RoutedPolicyAnswerProvider):
-        app.add_event_handler("shutdown", configured_response_provider.aclose)
+        app.router.add_event_handler("shutdown", configured_response_provider.aclose)
     app.state.commerce_repository = configured_commerce_repository
     app.state.production_auth = production_auth
 
@@ -1435,17 +1435,22 @@ def create_app(
     async def list_knowledge_gaps(
         status: Literal["OPEN", "REVIEWING", "RESOLVED", "DISMISSED"] | None = Query(default="OPEN"),
         limit: int = Query(default=50, ge=1, le=100),
+        before: str | None = Query(default=None, min_length=1, max_length=128),
         authorization: str | None = Header(default=None),
     ):
         actor = current_actor(authorization)
         if actor is None:
             return _error(401, UNAUTHENTICATED["code"], UNAUTHENTICATED["message"])
         try:
-            gaps = service.knowledge_gaps(actor, status=status, limit=limit)
+            gaps = service.knowledge_gaps(actor, status=status, limit=limit + 1, before=before)
         except ForbiddenOperation as exc:
             return _error(403, "forbidden", str(exc))
+        except ValueError as exc:
+            return _error(422, "knowledge_gap_cursor_invalid", str(exc))
+        page = gaps[:limit]
         return KnowledgeGapListResponse(
-            gaps=[KnowledgeGapResponse(**gap.__dict__) for gap in gaps]
+            gaps=[KnowledgeGapResponse(**gap.__dict__) for gap in page],
+            next_cursor=page[-1].gap_id if len(gaps) > limit else None,
         )
 
     @router.patch("/knowledge/gaps/{gap_id}", response_model=KnowledgeGapResponse)

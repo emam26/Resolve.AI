@@ -8,7 +8,7 @@
 |---|---|
 | `frontend/src/App.tsx` | Provisioned account login gate, one production actor, role-specific navigation, case-scoped order evidence and follow-up navigation. Demo sessions remain independent in explicit local mode. |
 | `frontend/src/api.ts` | Credentialed cookie requests in production mode, in-memory CSRF nonce from login, identity check via `/me`, no session token stored by JavaScript, new case-order and bounded policy-audit clients. Demo bearer requests omit cookies. |
-| `frontend/src/DesignShell.tsx`, `redesign.css` | Role-aware menu and login styling consistent with the original teal/navy UI. |
+| `frontend/src/DesignShell.tsx`, `redesign.css` | Role-aware menu and login styling; the original teal/navy description is historical and superseded by the owner-approved Slate & Indigo direction in docs/design/brand-guidelines.md. |
 | `frontend/src/ExtraSurface.tsx` | Support queue, case-linked orders, published policy catalog search/inspection and policy audit page wired to server contracts. |
 | `backend/app/services/in_memory.py`, `backend/app/api/app.py` | Staff case-linked order lookup; do not expand customer-only `/orders/{order_id}`. Explicitly reject missing/empty CSRF cookie/header pair for cookie-authenticated mutations. |
 | `backend/app/db/policies.py`, `backend/app/api/app.py` | Bounded recent policy audit query with merchant-admin authorization. |

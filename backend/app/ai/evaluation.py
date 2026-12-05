@@ -16,6 +16,7 @@ from backend.app.ai.model_control import (
     ModelRegistry,
     QuotaLedger,
     QuotaScopeConfig,
+    QuotaUnavailable,
 )
 from backend.app.ai.provider_adapters import (
     ProviderConfigurationError,
@@ -40,6 +41,7 @@ def build_trusted_evaluation_provider(
     database_url: str | None = None,
     synthetic_only: bool = False,
     historical_usage_reconciled: bool = False,
+    authorization_id: str | None = None,
 ) -> RoutedPolicyAnswerProvider:
     """Build a provider usable only by a trusted synthetic evaluation harness.
 
@@ -92,6 +94,10 @@ def build_trusted_evaluation_provider(
     if not historical_usage_reconciled:
         raise ProviderConfigurationError(
             "historical provider usage is not reconciled; evaluation remains disabled"
+        )
+    if not authorization_id:
+        raise ProviderConfigurationError(
+            "a one-time PostgreSQL evaluation authorization is required"
         )
     candidate_key_set = set(candidate_keys)
     configured_database_url = database_url or settings.database_url
@@ -162,8 +168,32 @@ def build_trusted_evaluation_provider(
                     reset_at=reset_at,
                 ),
             )
-    quota.ensure_scopes(*scopes.values())
-    experiment_scope = quota.configure_experiment_from_settings(settings)
+    try:
+        experiment_scope = quota.experiment_scope_key(settings.evaluation_experiment_id)
+        scopes[experiment_scope] = QuotaScopeConfig(
+            scope_key=experiment_scope,
+            provider="shared-experiment",
+            request_limit=settings.evaluation_request_quota,
+            token_limit=settings.evaluation_token_quota,
+            concurrency_limit=settings.evaluation_max_concurrency,
+            window_seconds=settings.evaluation_quota_window_seconds,
+            reset_at=datetime.now(timezone.utc) + timedelta(seconds=settings.evaluation_quota_window_seconds),
+        )
+        authorized_scope = quota.consume_evaluation_authorization(
+            authorization_id,
+            settings.evaluation_experiment_id,
+            candidate_model_keys=candidate_keys,
+            request_limit=settings.evaluation_request_quota,
+            token_limit=settings.evaluation_token_quota,
+            max_output_tokens=settings.provider_max_output_tokens,
+            scope_configs=tuple(scopes.values()),
+        )
+    except (ValueError, QuotaUnavailable) as error:
+        raise ProviderConfigurationError(
+            "one-time evaluation authorization is missing, expired, used, or mismatched"
+        ) from error
+    if authorized_scope != experiment_scope:
+        raise ProviderConfigurationError("evaluation authorization scope mismatch")
     return RoutedPolicyAnswerProvider(
         AdaptiveModelRouter(registry, quota, account_scope_prefix="account:"),
         adapters,

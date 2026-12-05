@@ -15,6 +15,8 @@ from sqlalchemy import (
     Integer,
     String,
     UniqueConstraint,
+    and_,
+    or_,
     select,
     update,
 )
@@ -253,9 +255,10 @@ class OperationalRepository:
             return None if result is None else self._gap(session, result[0], result[1])
 
     def list_knowledge_gaps(
-        self, *, status: str | None = "OPEN", limit: int = 100
+        self, *, status: str | None = "OPEN", limit: int = 100, before: str | None = None
     ) -> list[StoredKnowledgeGap]:
-        bounded = max(1, min(limit, 100))
+        # One extra row is needed by the API to signal a next page.
+        bounded = max(1, min(limit, 101))
         statement = (
             select(KnowledgeGapRow, MessageRow.content)
             .join(MessageRow, MessageRow.message_id == KnowledgeGapRow.message_id)
@@ -265,6 +268,14 @@ class OperationalRepository:
         if status is not None:
             statement = statement.where(KnowledgeGapRow.status == status)
         with self._session_factory() as session:
+            if before is not None:
+                cursor = session.get(KnowledgeGapRow, before)
+                if cursor is None:
+                    raise ValueError("Unknown knowledge-gap cursor")
+                statement = statement.where(or_(
+                    KnowledgeGapRow.created_at < cursor.created_at,
+                    and_(KnowledgeGapRow.created_at == cursor.created_at, KnowledgeGapRow.gap_id < cursor.gap_id),
+                ))
             return [
                 self._gap(session, row, content)
                 for row, content in session.execute(statement).all()

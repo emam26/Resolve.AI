@@ -384,7 +384,7 @@ The lead owns this document and the shared OpenAPI contract when created. Worker
 - `POST /api/v1/auth/login` — existing M21 provisioned account login `{username,password}`, returns `{actor,csrf_token}` with HttpOnly session cookie. Production UI uses cookie credentials, keeps only the CSRF nonce in memory and verifies `/me`. Cookie-authenticated mutations reject a missing or empty CSRF cookie or header. No session tokens are stored in localStorage.
 
 Provisioned production sessions and admission windows use the configured
-PostgreSQL database at Alembic head `20261202_12`; unavailable or unmigrated
+PostgreSQL database at Alembic head `20261204_13`; unavailable or unmigrated
 auth state returns a safe `503` rather than falling back to demo auth.
 Synthetic demo authentication remains local-only and uses the bounded
 in-process test path. These additions are locally verified contracts; hosted

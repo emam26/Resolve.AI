@@ -639,12 +639,12 @@ class InMemoryResolveService:
         return events[:bounded]
 
     def knowledge_gaps(
-        self, actor: ActorSummary, *, status: str | None = "OPEN", limit: int = 100
+        self, actor: ActorSummary, *, status: str | None = "OPEN", limit: int = 100, before: str | None = None
     ) -> list[StoredKnowledgeGap]:
         if actor.role not in {"support_agent", "merchant_admin"}:
             raise ForbiddenOperation("knowledge-gap triage requires support staff")
         return self._operations_repository.list_knowledge_gaps(
-            status=status, limit=max(1, min(limit, 100))
+            status=status, limit=max(1, min(limit, 101)), before=before
         )
 
     def update_knowledge_gap(

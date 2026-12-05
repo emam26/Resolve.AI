@@ -191,3 +191,296 @@ button.overview-metric:focus-visible { outline: 3px solid #087263; outline-offse
   .overview-metric-skeleton span, .overview-metric-skeleton b, .overview-metric-skeleton i { animation: none; }
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
 }
+
+:root { --surface: #fff; --surface-subtle: #f8f9fb; --surface-hover: #eef1f5; --border-control: #7c8797; --radius-control: 8px; --radius-card: 12px; --shadow-card: 0 4px 16px rgb(30 41 59 / .06); --shadow-popover: 0 16px 40px rgb(30 41 59 / .16); }
+
+/* Slate & Indigo workspace theme. Tokens are shared by the staff console,
+   support inbox, refund review, knowledge pages and customer widget. */
+:root {
+  --action: #4338ca;
+  --action-hover: #3730a3;
+  --action-soft: #f0f1ff;
+  --action-selected: #dfe4fa;
+  --success: #166534;
+  --success-bg: #dcfce7;
+  --warning: #854d0e;
+  --warning-bg: #fef3c7;
+  --danger: #991b1b;
+  --danger-bg: #fee2e2;
+  --information: #1e40af;
+  --information-bg: #dbeafe;
+  --nav: #e8ecf2;
+  --nav2: #dfe4fa;
+  --navMuted: #526173;
+  --teal: var(--action);
+  --tealDark: var(--action-hover);
+  --teal2: #635bdf;
+  --mint: #dfe4fa;
+  --mint2: #f0f1ff;
+  --ink: #1e293b;
+  --slate: #526173;
+  --muted: #667085;
+  --line: #d5dce5;
+  --canvas: #f5f6f8;
+  --white: #fff;
+  --amber: #854d0e;
+  --amberBg: #fef3c7;
+  --red: #991b1b;
+  --redBg: #fee2e2;
+  --blue: #1e40af;
+  --blueBg: #dbeafe;
+  --focus: #4338ca;
+  --control-border: #7c8797;
+  --radius: 12px;
+  --shadow: 0 2px 8px rgb(30 41 59 / .06);
+}
+
+body { color: var(--ink); background: var(--canvas); }
+.app-shell {
+  --work-action: var(--teal);
+  --work-focus: var(--focus);
+  --work-muted: var(--slate);
+  --work-rule: var(--line);
+  min-height: 100vh;
+  background: var(--canvas);
+}
+.app-shell .sidebar { color: var(--ink); background: var(--nav); border-right: 1px solid var(--line); }
+.app-shell .brand-copy { color: var(--ink); }
+.app-shell .brandsub, .app-shell .navlabel, .app-shell .mini { color: var(--slate); }
+.app-shell .workspace-pill { color: var(--ink); background: #f8f9fb; border-color: var(--line); }
+.app-shell .ws-meta b { color: var(--ink); }
+.app-shell .ws-meta span { color: var(--slate); }
+.app-shell .ws-icon { color: #3730a3; background: #dfe4fa; }
+.app-shell .demo-chip, .app-shell .staff-demo-pill {
+  color: #3730a3;
+  background: #e0e7ff;
+  border-color: #c7d2fe;
+}
+.app-shell .demo-chip::before { background: #4f46e5; }
+.app-shell .eyebrow { color: #4338ca; }
+.app-shell .operations-heading .eyebrow { color: #4338ca; }
+.app-shell .navbtn { color: #334155; }
+.app-shell .navbtn:hover { color: #1e293b; background: #e2e7ee; }
+.app-shell .navbtn.current { color: #3730a3; background: #dfe4fa; box-shadow: inset 3px 0 #4338ca; }
+.app-shell .navbtn .count { color: #3730a3; background: #c7d2fe; }
+.app-shell .topbar { color: var(--ink); background: #fff; border-bottom-color: var(--line); }
+.app-shell .crumb, .app-shell .session-role { color: var(--slate); }
+.app-shell .main, .app-shell .content { background: var(--canvas); }
+.app-shell :is(.card, .workspace-login, .staff-login-card, .refund-card, .refund-queue,
+  .policy-list.card, .policy-detail.card, .policy-editor-card, .activity-card,
+  .knowledge-toolbar, .overview-panel, .overview-metric) {
+  background: var(--surface);
+  border-color: var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+}
+.app-shell :is(.btn.primary, .primary-button, .send-button) {
+  color: #fff;
+  background: var(--teal);
+  border-color: var(--teal);
+}
+.app-shell :is(.btn.primary, .primary-button, .send-button):hover:not(:disabled) {
+  background: var(--tealDark);
+  border-color: var(--tealDark);
+}
+.app-shell :is(.btn, .secondary-button) { color: #334155; border-color: var(--line); border-radius: var(--radius-control); }
+.app-shell :is(.btn, .secondary-button):hover:not(:disabled) { background: var(--surface-hover); }
+.app-shell :is(.link, a, .overview-panel-header .link, .policy-version-history button[aria-current="page"]) { color: #3730a3; }
+.app-shell :is(button, a, input, select, textarea, summary):focus-visible,
+.customer-experience :is(button, a, input, select, textarea, summary):focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+.app-shell :is(input, select, textarea, .input, .select, .textarea) {
+  border-color: var(--border-control);
+  border-radius: var(--radius-control);
+  background-color: var(--surface);
+}
+.app-shell :is(input, select, .input, .select) { min-height: 2.75rem; }
+.app-shell :is(input, select, textarea)::placeholder { color: #667085; opacity: 1; }
+.app-shell .surface-tab { color: var(--slate); }
+.app-shell .surface-tab:hover { background: #eef1f5; }
+.app-shell .surface-tab[aria-current] { color: #3730a3; background: #dfe4fa; border-color: #a5b4fc; }
+.app-shell .filter.on { color: #3730a3; background: #dfe4fa; border-color: #a5b4fc; }
+.app-shell .inbox-item.selected, .app-shell .inbox-item:hover { background: #f0f1ff; border-color: #d5dce5; }
+.app-shell .inbox-item.selected { box-shadow: inset 3px 0 #4338ca; }
+.app-shell .policy-list-item:hover, .app-shell .policy-list-item.selected { border-color: #a5b4fc; }
+.app-shell .policy-list-item.selected { background: #f0f1ff; }
+.app-shell .table th { color: #334155; background: #f8f9fb; border-color: var(--line); }
+.app-shell .table td { border-color: var(--line); }
+.app-shell .staff-workspace.inbox { border-radius: var(--radius-card); box-shadow: var(--shadow-card); }
+.app-shell .inbox-list-panel, .app-shell .staff-conversation, .app-shell .panel-detail { background: var(--surface); }
+.app-shell .staff-transcript { background: var(--surface-subtle); }
+.app-shell .message-composer { background: var(--surface); }
+.app-shell .message-composer textarea { border-color: var(--border-control); border-radius: var(--radius-control); }
+.app-shell .conversation-workspace .message-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: .625rem;
+}
+.app-shell .conversation-workspace .message-composer .send-button {
+  width: auto;
+  min-width: 5.75rem;
+  min-height: 2.75rem;
+  padding-inline: .875rem;
+  font-size: .875rem;
+  border-radius: var(--radius-control);
+}
+.app-shell .staff-transcript .customer-message .message-author { color: #eef2ff; }
+.app-shell .staff-transcript .customer-message .message-author time { color: #e0e7ff; opacity: 1; }
+.app-shell .panel-detail .source { color: #334155; border-color: #c7d2fe; background: #f0f1ff; }
+.app-shell .refund-request-dialog { box-shadow: var(--shadow-popover); }
+.app-shell .overview-metric-icon.indigo, .app-shell .attention-icon.indigo { color: #3730a3; background: #e0e7ff; }
+.app-shell .overview-metric-icon.teal, .app-shell .attention-icon.teal { color: #166534; background: #dcfce7; }
+.app-shell .overview-metric-icon.navy { color: #334155; background: #e9edf2; }
+.app-shell .conversation-workspace .panel-detail { background: #f8f9fb; }
+.app-shell .conversation-workspace .message { border-color: var(--line); }
+.app-shell .conversation-workspace .message.customer-message { color: #fff; background: #4338ca; }
+.app-shell .conversation-workspace .message.other-message { color: var(--ink); background: #eef1f5; }
+.app-shell .pilot-banner, .app-shell .overview-pilot-banner {
+  color: #fff;
+  background: #312e81;
+  border: 1px solid #4338ca;
+}
+.app-shell .pilot-banner h2 { color: #fff; }
+.app-shell .pilot-banner p { color: #e0e7ff; }
+.app-shell .pilot-banner .eyebrow { color: #c7d2fe; }
+.app-shell .pilot-banner:after { border-color: rgb(224 231 255 / .18); box-shadow: 0 0 0 32px rgb(224 231 255 / .08), 0 0 0 70px rgb(224 231 255 / .05); }
+.app-shell .pilot-banner .btn { color: #312e81; background: #fff; border-color: #fff; }
+.app-shell .pilot-banner .btn:hover { color: #1e1b4b; background: #e0e7ff; border-color: #e0e7ff; }
+.app-shell .state-badge.HUMAN_ACTIVE { color: #3730a3; background: #e0e7ff; }
+.app-shell .state-badge.RESOLVED { color: var(--success); background: var(--success-bg); }
+.app-shell .state-badge.HANDOFF_QUEUED, .app-shell .state-badge.PENDING_REVIEW,
+.app-shell .state-badge.APPROVED_EXTERNAL_ACTION_REQUIRED { color: var(--warning); background: var(--warning-bg); }
+.app-shell .state-badge.REJECTED { color: var(--danger); background: var(--danger-bg); }
+.app-shell .badge.green { color: var(--success); background: var(--success-bg); }
+.app-shell .badge.dark { color: #3730a3; background: #e0e7ff; }
+.app-shell .flag:not(.warning) { color: #334155; background: #f1f5f9; border-color: #cbd5e1; }
+.app-shell .notice.info, .app-shell .notice.neutral { color: #1e40af; background: #dbeafe; border-color: #93c5fd; }
+.app-shell .notice.success { color: #166534; background: #dcfce7; border-color: #86efac; }
+.app-shell .notice.warning { color: #854d0e; background: #fef3c7; border-color: #fcd34d; }
+.app-shell .notice.error { color: #991b1b; background: #fee2e2; border-color: #fca5a5; }
+.app-shell .refund-request-dialog { border-color: var(--line); box-shadow: 0 18px 48px rgb(30 41 59 / .2); }
+.app-shell .refund-request-dialog::backdrop { background: rgb(30 41 59 / .48); }
+
+.customer-experience, .widget-preview-page, .review-experience {
+  --experience-action: #4338ca;
+  --experience-muted: #526173;
+  --experience-line: #d5dce5;
+  --experience-tint: #f0f1ff;
+}
+.page-shell { background: radial-gradient(circle at 88% 6%, #eef1ff 0, #f5f6f8 45%, #edf0f4 100%); }
+.widget-frame, .customer-experience .chat-card.widget-frame { background: #fff; border-color: var(--line); }
+.customer-experience .chat-header.widget-head { color: var(--ink); background: #eef1f5; border-bottom: 1px solid var(--line); }
+.customer-experience .widget-head :is(h1, h2) { color: var(--ink); }
+.customer-experience .widget-head p { color: var(--slate); }
+.customer-experience .chat-avatar {
+  width: 2.5rem;
+  height: 2.5rem;
+  padding: 0;
+  object-fit: contain;
+  background: transparent;
+  border-radius: 0;
+  -webkit-mask: none;
+  mask: none;
+}
+.customer-experience .transcript { background: var(--surface-subtle); }
+.customer-experience .customer-message { color: #fff; background: #4338ca; }
+.customer-experience .customer-message .message-author { color: #eef2ff; }
+.customer-experience .customer-message .message-author time { color: #e0e7ff; opacity: 1; }
+.customer-experience :is(.primary-button, .send-button):hover:not(:disabled),
+.review-experience .primary-button:hover:not(:disabled) { color: #fff; background: var(--action-hover); }
+.customer-experience .other-message { color: var(--ink); background: #eef1f5; }
+.customer-experience :is(.citation, .widget-draft-preview, .order-summary) { border-color: #c7d2fe; background: #f0f1ff; }
+.customer-experience :is(.citation strong, .policy-disclosure summary) { color: #3730a3; }
+.customer-experience .resolution-panel { color: var(--slate); border-color: var(--line); background: #f8f9fb; }
+.customer-experience .conversation-start :is(input, textarea) { border-color: var(--control-border); }
+.customer-experience .widget-error.error { color: #991b1b; background: #fee2e2; border-color: #fca5a5; }
+.app-shell .shell-brand, .customer-experience .chat-avatar {
+  display: block;
+  object-fit: contain;
+  background: transparent;
+  border-radius: 0;
+  -webkit-mask: none;
+  mask: none;
+}
+.app-shell .sidebar .brand .shell-brand {
+  width: 2.875rem;
+  height: 2.875rem;
+  padding: 0;
+  object-fit: contain;
+  background: transparent;
+  border-radius: 0;
+  -webkit-mask: none;
+  mask: none;
+}
+.customer-experience .chat-header .chat-avatar {
+  width: 2.75rem;
+  height: 2.75rem;
+  object-fit: contain;
+  background: transparent;
+  border-radius: 0;
+  -webkit-mask: none;
+  mask: none;
+}
+.app-shell .sidebar .brand { gap: .75rem; }
+.app-shell .staff-workspace.inbox :is(.inbox-list-heading, .staff-conversation-header, .panel-detail) { color: var(--ink); }
+.app-shell .staff-workspace.inbox .inbox-item { transition: background-color .14s ease, box-shadow .14s ease; }
+.app-shell .overview-metric { transition: border-color .14s ease, box-shadow .14s ease, transform .14s ease; }
+.app-shell button.overview-metric:hover { border-color: #a5b4fc; background: #fff; box-shadow: 0 8px 22px rgb(49 46 129 / .1); transform: translateY(-1px); }
+.app-shell .policy-list-item { transition: border-color .14s ease, background-color .14s ease; }
+.app-shell .refund-card, .app-shell .policy-editor-card { box-shadow: var(--shadow-card); }
+.customer-experience .chat-card.widget-frame { border-radius: 16px; box-shadow: 0 12px 32px rgb(30 41 59 / .1); }
+.customer-experience .message { border-radius: 12px; }
+.customer-experience .customer-message { border-bottom-right-radius: 4px; }
+.customer-experience .other-message { border-bottom-left-radius: 4px; }
+/* Crop only the transparent canvas around the selected mark; keep the PNG itself untouched. */
+.brand-mark-frame {
+  position: relative;
+  display: block;
+  flex: 0 0 auto;
+  overflow: hidden;
+  aspect-ratio: 1;
+  background: transparent;
+}
+.brand-mark-image {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: block;
+  width: 200%;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  object-fit: contain;
+  background: transparent;
+  transform: translate(-50%, -50%);
+}
+.sidebar .shell-brand-frame { width: 2.875rem; }
+.app-shell .sidebar .brand { flex-direction: row; align-items: center; }
+.app-shell .sidebar .brand-copy { min-width: 0; }
+.app-shell .sidebar .brand-copy .brandsub { margin-left: 0; }
+.secure-login-logo-frame { width: 5rem; margin-bottom: 1rem; }
+.secure-login-logo { margin: 0; }
+.customer-experience .chat-avatar-frame { width: 2.75rem; }
+.app-shell .sidebar .brand .shell-brand { width: 200%; height: auto; }
+.customer-experience .chat-header .chat-avatar.brand-mark-image { width: 200%; height: auto; }
+
+@media (min-width: 701px) and (max-width: 1040px) {
+  .app-shell .sidebar {
+    width: 4.75rem;
+    padding: 1rem .5rem;
+  }
+  .app-shell .sidebar .brand {
+    justify-content: center;
+    padding: 0 0 1.125rem;
+  }
+  .app-shell .sidebar :is(.brand-copy, .workspace-pill, .sidebar-bottom, .navlabel, .navtext, .count) {
+    display: none;
+  }
+  .app-shell .sidebar .navbtn { justify-content: center; padding-inline: .5rem; }
+}

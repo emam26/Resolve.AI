@@ -46,6 +46,7 @@ async function installSyntheticApi(page: Page) {
   let conversationState: ConversationState = "HANDOFF_QUEUED";
   let messages = [message("msg-queued", "customer", "I need help with a delayed order.")];
   let refundState: RefundState = "PENDING_REVIEW";
+  const unauthorizedStaffEndpointAttempts: string[] = [];
   const refund = {
     refund_id: "refund_e2e",
     conversation_id: "conv_e2e",
@@ -63,6 +64,7 @@ async function installSyntheticApi(page: Page) {
     const path = new URL(request.url()).pathname;
     const method = request.method();
     const body = request.postDataJSON() as Record<string, string> | null;
+    const actorSession = request.headers().authorization?.replace(/^Bearer\s+/i, "");
     const fulfill = async (payload: unknown, status = 200) => route.fulfill({
       status,
       contentType: "application/json",
@@ -144,6 +146,26 @@ async function installSyntheticApi(page: Page) {
       return;
     }
 
+    if (path === "/api/v1/knowledge/gaps" && method === "GET") {
+      if (actorSession !== "support_001-session") {
+        unauthorizedStaffEndpointAttempts.push(path);
+        await fulfill({ error: { code: "forbidden", message: "Support role required.", details: {} } }, 403);
+        return;
+      }
+      await fulfill({ gaps: [], next_cursor: null });
+      return;
+    }
+
+    if (/^\/api\/v1\/support\/conversations\/[^/]+\/internal-notes$/.test(path) && method === "GET") {
+      if (actorSession !== "support_001-session") {
+        unauthorizedStaffEndpointAttempts.push(path);
+        await fulfill({ error: { code: "forbidden", message: "Support role required.", details: {} } }, 403);
+        return;
+      }
+      await fulfill({ notes: [] });
+      return;
+    }
+
     if (path === "/api/v1/support/conversations/conv_e2e/claim" && method === "POST") {
       conversationState = "HUMAN_ACTIVE";
       await fulfill({ conversation_id: "conv_e2e", channel: "widget", state: conversationState, order_id: "order_1001", customer_id: "customer_001", assigned_staff_id: "support_001", messages });
@@ -197,16 +219,30 @@ async function installSyntheticApi(page: Page) {
 
     await fulfill({ error: { code: "not_found", message: `Unhandled synthetic route ${method} ${path}`, details: {} } }, 404);
   });
+  return { unauthorizedStaffEndpointAttempts };
 }
 
 test("customer gets grounded citations and safely hands off unsupported questions", async ({ page }) => {
-  await installSyntheticApi(page);
+  const api = await installSyntheticApi(page);
   await page.goto("/?surface=widget-preview");
 
   const widget = page.locator('section[aria-labelledby="widget-title"]');
   await expect(widget.getByRole("heading", { name: "ShopEase support", exact: true })).toBeVisible();
   await expect(widget.getByRole("button", { name: "Start Demo Customer session" })).toBeVisible();
   await widget.getByRole("button", { name: "Start Demo Customer session" }).click();
+
+  const unauthorizedStatuses = await page.evaluate(async () => {
+    const paths = [
+      "/api/v1/knowledge/gaps?limit=1",
+      "/api/v1/support/conversations/conv_e2e/internal-notes",
+    ];
+    const results = await Promise.all(paths.map((path) => fetch(path, {
+      headers: { Authorization: "Bearer customer_001-session" },
+    })));
+    return results.map((response) => response.status);
+  });
+  expect(unauthorizedStatuses).toEqual([403, 403]);
+  expect(api.unauthorizedStaffEndpointAttempts).toHaveLength(2);
 
   await expect(widget.getByLabel("Order ID")).toBeVisible();
   await widget.getByLabel("Order ID").fill("order_1001");
@@ -317,14 +353,14 @@ test("inbox distinguishes a failed fetch from an empty filter and recovers from 
   await page.route("**/api/v1/support/inbox", (route) => route.abort("failed"), { times: 1 });
   await page.goto("/?surface=support");
   await page.getByRole("button", { name: "Start Demo Support session" }).click();
-  await expect(page.getByRole("alert")).toContainText("Inbox unavailable");
+  await expect(page.getByRole("alert").filter({ hasText: "Inbox unavailable" })).toBeVisible();
   await expect(page.getByText("No queued conversations")).toHaveCount(0);
 
   await page.getByRole("button", { name: "Refresh inbox" }).click();
   const queue = page.getByRole("complementary", { name: "Support conversation queue" });
   const conversation = queue.getByRole("button", { name: /conv_e2e/ });
   await expect(conversation).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByRole("alert").filter({ hasText: "Inbox unavailable" })).toHaveCount(0);
 
   const search = queue.getByRole("searchbox", { name: "Search conversations" });
   await search.fill("unmatched synthetic order");

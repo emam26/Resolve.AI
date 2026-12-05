@@ -1,5 +1,6 @@
 """Controlled grounded-answer behavior with no model or external service call."""
 
+import re
 from typing import Protocol, Sequence
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr
@@ -22,8 +23,10 @@ from backend.app.rag.retrieval import (
     retrieve_published_policy,
 )
 from backend.app.rag.semantic import (
+    DEFAULT_SEMANTIC_MINIMUM_SCORE,
     is_applicable_policy_evidence,
     is_sufficient_semantic_match,
+    supports_explicit_prerequisite,
 )
 
 
@@ -77,6 +80,126 @@ class PolicyRetriever(Protocol):
         """Return only published evidence visible to the requested audience."""
 
 
+_TEMPORAL_QUALIFIER = re.compile(
+    r"\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|"
+    r"twelve|thirteen|fourteen)\s+(?:calendar|business)\s+days?\b",
+    re.IGNORECASE,
+)
+_FOCUS_STOPWORDS = frozenset(
+    {
+        "a", "after", "an", "and", "are", "before", "both", "can", "do",
+        "does", "first", "for", "how", "i", "in", "is", "it", "me", "my",
+        "of", "on", "or", "should", "the", "this", "to", "what", "when",
+        "where", "which", "who", "with", "you",
+    }
+)
+_FOCUS_ALIASES = {
+    "contact": "report",
+    "contacts": "report",
+    "checking": "check",
+    "checks": "check",
+    "checked": "check",
+    "locations": "location",
+    "places": "location",
+    "place": "location",
+    "people": "household",
+    "person": "household",
+    "persons": "household",
+    "members": "household",
+    "reporting": "report",
+    "reports": "report",
+    "reported": "report",
+}
+
+
+def _focus_terms(value: str) -> set[str]:
+    return {
+        _FOCUS_ALIASES.get(token, token)
+        for token in re.findall(r"[a-z0-9]+", value.casefold())
+        if token not in _FOCUS_STOPWORDS
+    }
+
+
+def _question_focus_terms(query: str) -> set[str]:
+    match = re.search(r"\b(?:what|which|where|who|how)\b([^?]*)", query, re.I)
+    if not match or not re.search(r"\b(?:and|both|before|first)\b", match.group(1), re.I):
+        return set()
+    return _focus_terms(match.group(1))
+
+
+def _covers_question_focus(
+    query: str,
+    evidence: Sequence[PolicyEvidence],
+) -> bool:
+    focus = _question_focus_terms(query)
+    if not {"check", "report"}.issubset(focus):
+        return True
+    return bool(evidence) and focus.issubset(
+        _focus_terms(f"{evidence[0].section} {evidence[0].text}")
+    )
+
+
+def _prefer_same_version_focused_evidence(
+    query: str,
+    evidence: Sequence[PolicyEvidence],
+) -> list[PolicyEvidence]:
+    """Prefer a better-supported facet only within the same active policy version.
+
+    This affects answer/citation selection, not retrieval authorization. It only
+    considers evidence already above the unchanged semantic gate and requires
+    an explicitly multi-part question plus a strict increase in query-focus
+    coverage. Ties retain similarity ranking.
+    """
+
+    focus = _question_focus_terms(query)
+    if len(focus) < 2 or not evidence:
+        return list(evidence)
+
+    primary = evidence[0]
+    if (
+        primary.score < DEFAULT_SEMANTIC_MINIMUM_SCORE
+        or primary.status != "published"
+        or not primary.is_active
+    ):
+        return list(evidence)
+    primary_identity = (
+        primary.document_id,
+        primary.document_version,
+        primary.release_id,
+        primary.visibility,
+    )
+
+    def coverage(item: PolicyEvidence) -> int:
+        terms = _focus_terms(f"{item.section} {item.text}")
+        return len(focus & terms)
+
+    best_index = 0
+    best_coverage = coverage(primary)
+    for index, candidate in enumerate(evidence[1:], start=1):
+        identity = (
+            candidate.document_id,
+            candidate.document_version,
+            candidate.release_id,
+            candidate.visibility,
+        )
+        if (
+            identity != primary_identity
+            or candidate.status != "published"
+            or not candidate.is_active
+            or candidate.score < DEFAULT_SEMANTIC_MINIMUM_SCORE
+            or not supports_explicit_prerequisite(query, (candidate,))
+        ):
+            continue
+        candidate_coverage = coverage(candidate)
+        if candidate_coverage > best_coverage:
+            best_index = index
+            best_coverage = candidate_coverage
+
+    if best_index == 0:
+        return list(evidence)
+    return [evidence[best_index], *evidence[:best_index], *evidence[best_index + 1 :]]
+
+
 def _answer_text(evidence: PolicyEvidence, corpus: Sequence[PolicyRecord]) -> str:
     """Use only a deterministic template attached to the cited policy record."""
 
@@ -91,7 +214,27 @@ def _answer_text(evidence: PolicyEvidence, corpus: Sequence[PolicyRecord]) -> st
             and record.is_active
             and record.text == evidence.text
         ):
-            return record.answer_text or record.text
+            answer_text = record.answer_text or record.text
+            missing = {
+                match.group(0).casefold()
+                for match in _TEMPORAL_QUALIFIER.finditer(record.text)
+                if match.group(0).casefold() not in answer_text.casefold()
+            }
+            if missing:
+                # Preserve the policy's own subject and relation (for example,
+                # a waiting period versus a deadline) rather than paraphrasing
+                # the time condition into a new business rule.
+                exact_details = [
+                    sentence.strip()
+                    for sentence in re.split(
+                        r"(?<=[.!?])\s+|[\r\n]+", record.text
+                    )
+                    if any(term in sentence.casefold() for term in missing)
+                    and sentence.strip().casefold() not in answer_text.casefold()
+                ]
+                if exact_details:
+                    answer_text += " Policy detail: " + " ".join(exact_details)
+            return answer_text
     # This path is defensive: evidence from the retriever should always come
     # from the same corpus. Returning citation text remains grounded if a
     # caller supplies an unusual but valid custom corpus.
@@ -144,7 +287,38 @@ def answer_from_published_policy(
                 )
                 if _audience_allows_evidence(item, audience)
             ]
+            requires_check_report_focus = {
+                "check", "report"
+            }.issubset(_question_focus_terms(query))
             sufficient = is_sufficient_semantic_match(evidence)
+            if sufficient:
+                # The retriever normally returns only threshold-qualified rows;
+                # enforce that contract again before either answer path sees
+                # secondary evidence.
+                evidence = [
+                    item
+                    for item in evidence
+                    if item.score >= DEFAULT_SEMANTIC_MINIMUM_SCORE
+                ]
+                ranked_evidence = _prefer_same_version_focused_evidence(
+                    query, evidence
+                )
+                focus_complete = _covers_question_focus(query, ranked_evidence)
+                if (
+                    requires_check_report_focus
+                    and focus_complete
+                    or ranked_evidence
+                    and ranked_evidence[0] is not evidence[0]
+                ):
+                    # The better-focused section becomes the sole answer basis;
+                    # a generator cannot cite a different accepted section.
+                    evidence = ranked_evidence[:1]
+                else:
+                    evidence = ranked_evidence
+                sufficient = (
+                    supports_explicit_prerequisite(query, evidence)
+                    and focus_complete
+                )
             if not sufficient:
                 candidate_retriever = getattr(
                     policy_retriever, "retrieve_published_policy_candidates", None
@@ -158,7 +332,17 @@ def answer_from_published_policy(
                         if _audience_allows_evidence(item, audience)
                         and item.is_active
                     ]
-                    if is_applicable_policy_evidence(query, candidates):
+                    if (
+                        is_applicable_policy_evidence(query, candidates)
+                        and supports_explicit_prerequisite(query, candidates)
+                        and _covers_question_focus(query, candidates[:1])
+                        and (
+                            not requires_check_report_focus
+                            or bool(candidates)
+                            and candidates[0].score
+                            >= DEFAULT_SEMANTIC_MINIMUM_SCORE
+                        )
+                    ):
                         evidence = candidates[:1]
                         sufficient = True
             retrieval_mode = "semantic"

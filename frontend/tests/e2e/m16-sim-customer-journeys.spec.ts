@@ -158,6 +158,16 @@ async function installJourneyApi(page: Page, options: JourneyOptions = {}) {
       }] });
     }
 
+    if (path === "/api/v1/knowledge/gaps" && method === "GET") {
+      if (actorSession !== "support_001-session") return deny();
+      return fulfill({ gaps: [], next_cursor: null });
+    }
+
+    if (path === "/api/v1/support/conversations/conv_sim_001/internal-notes" && method === "GET") {
+      if (actorSession !== "support_001-session") return deny();
+      return fulfill({ notes: [] });
+    }
+
     if (path === "/api/v1/support/conversations/conv_sim_001/claim" && method === "POST") {
       if (actorSession !== "support_001-session") return deny();
       conversationState = "HUMAN_ACTIVE";
@@ -287,7 +297,7 @@ test("a failed refund request can retry with the same idempotency key and close 
   await staff.getByLabel("Amount (USD)").fill("25.00");
   await staff.getByLabel("Reason").fill("Delivery delay review");
   await staff.getByRole("button", { name: "Create review request" }).click();
-  await expect(staff.getByRole("alert")).toContainText("Synthetic refund service unavailable.");
+  await expect(staff.getByRole("alert").filter({ hasText: "Synthetic refund service unavailable." })).toBeVisible();
 
   await staff.getByRole("button", { name: "Create review request" }).click();
   await expect(staff.getByRole("status")).toContainText("refund_sim_001 is pending separate approver review");

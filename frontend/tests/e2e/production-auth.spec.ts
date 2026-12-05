@@ -8,6 +8,14 @@ const merchantAdmin = {
   permissions: ["workspace:read", "policy:write"],
 };
 
+test.beforeEach(async ({ page }) => {
+  // These auth tests exercise the UI contract, not a running API. Keep public
+  // policy catalog reads synthetic too, so Vite never falls through to port 8000.
+  await page.route("**/api/v1/knowledge/policies*", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ policies: [] }) }),
+  );
+});
+
 test("provisioned customers see the support widget with no demo orders or console access", async ({ page }) => {
   test.skip(process.env.VITE_AUTH_MODE !== "production", "Run this focused check with VITE_AUTH_MODE=production.");
   const customer = {

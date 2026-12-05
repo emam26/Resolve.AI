@@ -11,7 +11,7 @@ Build a **lean, working** AI customer-operations application for one fictional m
 - Customer order access requires server-established identity/ownership; explicitly marked demo login is allowed only for synthetic/demo data. Enforce staff roles on the server. Admin is not implicitly a refund approver.
 - Human takeover persists state and blocks autonomous replies. Refund approval records `APPROVED_EXTERNAL_ACTION_REQUIRED`, **not** a refund transaction. No provider payment operations.
 - **No Shopify integration, real external merchant, or real customer data in V1.** Shopify read-only integration is later (V1.1); commercial multi-tenancy and billing later.
-- Preserve navy/teal visual design in `references/` (reference only; not proof of working functionality).
+- Use the owner-approved Slate & Indigo application theme and selected ResolveAI mark documented in `docs/design/brand-guidelines.md`. Treat `references/` as historical inspiration only; it does not override the current palette or authorize restoring navy/teal styling.
 
 ## Team and permissions
 - **Lead (Agent 0):** owns planning, contracts, shared files, integration, review disposition, and final report.

@@ -17,6 +17,7 @@ from backend.app.rag.semantic import (
     SentenceTransformerEmbeddingProvider,
     is_applicable_policy_evidence,
     is_sufficient_semantic_match,
+    supports_explicit_prerequisite,
 )
 
 
@@ -253,6 +254,134 @@ def test_applicability_rejects_candidate_missing_requested_condition_or_fact() -
     assert not is_applicable_policy_evidence(
         "return 30 days unused original packaging", evidence
     )
+
+
+def test_explicit_before_query_requires_both_action_and_prerequisite_evidence() -> None:
+    query = "Should I send back a return before support confirms eligibility?"
+    correct = PolicyEvidence(
+        document_id="returns-policy",
+        document_version="v1",
+        section="Return window",
+        release_id="release-returns-v1",
+        visibility="public",
+        score=0.432,
+        text=(
+            "A return request must meet its conditions; support must confirm "
+            "eligibility before the item is sent."
+        ),
+    )
+    related_but_incomplete = PolicyEvidence(
+        document_id="refund-eligibility-policy",
+        document_version="v1",
+        section="Refund eligibility",
+        release_id="release-refund-v1",
+        visibility="public",
+        score=0.644,
+        text=(
+            "A refund or credit may be considered for an eligible return. "
+            "Support must verify order evidence first."
+        ),
+    )
+    superficial_relation = PolicyEvidence(
+        document_id="refund-processing-policy",
+        document_version="v1",
+        section="Processing",
+        release_id="release-refund-processing-v1",
+        visibility="public",
+        score=0.71,
+        text=("Support reviews eligible returns before refunds are processed."),
+    )
+    cross_sentence_match = PolicyEvidence(
+        document_id="refund-eligibility-policy",
+        document_version="v1",
+        section="Refund eligibility",
+        release_id="release-refund-v1",
+        visibility="public",
+        score=0.73,
+        text=(
+            "Send returned goods to support for inspection. Eligible returns "
+            "are reviewed before a refund is issued."
+        ),
+    )
+    cross_line_match = PolicyEvidence(
+        document_id="refund-eligibility-policy",
+        document_version="v1",
+        section="Refund eligibility",
+        release_id="release-refund-v1",
+        visibility="public",
+        score=0.74,
+        text=(
+            "Send returned goods to support for inspection\n"
+            "Eligibility is confirmed before refunds are issued."
+        ),
+    )
+    wrong_action_object_relation = PolicyEvidence(
+        document_id="refund-eligibility-policy",
+        document_version="v1",
+        section="Refund eligibility",
+        release_id="release-refund-v1",
+        visibility="public",
+        score=0.75,
+        text=(
+            "Support confirms eligibility before sending the refund; "
+            "customers may return items by mail."
+        ),
+    )
+    wrong_action_object_same_sentence = PolicyEvidence(
+        document_id="refund-eligibility-policy",
+        document_version="v1",
+        section="Refund eligibility",
+        release_id="release-refund-v1",
+        visibility="public",
+        score=0.76,
+        text=(
+            "Support confirms eligibility before sending the refund for a returned item."
+        ),
+    )
+    wrong_return_label_object = PolicyEvidence(
+        document_id="refund-eligibility-policy",
+        document_version="v1",
+        section="Refund eligibility",
+        release_id="release-refund-v1",
+        visibility="public",
+        score=0.77,
+        text="Support confirms eligibility before sending a return label.",
+    )
+    discard_instruction = PolicyEvidence(
+        document_id="product-damage-policy",
+        document_version="v1",
+        section="Damaged items",
+        release_id="release-damage-v1",
+        visibility="public",
+        score=0.72,
+        text=(
+            "Do not discard the item or packaging before support gives instructions."
+        ),
+    )
+
+    assert supports_explicit_prerequisite(query, [correct])
+    assert not supports_explicit_prerequisite(query, [related_but_incomplete])
+    assert not supports_explicit_prerequisite(query, [superficial_relation])
+    assert not supports_explicit_prerequisite(query, [cross_sentence_match])
+    assert not supports_explicit_prerequisite(query, [cross_line_match])
+    assert not supports_explicit_prerequisite(query, [wrong_action_object_relation])
+    assert not supports_explicit_prerequisite(
+        query, [wrong_action_object_same_sentence]
+    )
+    assert not supports_explicit_prerequisite(query, [wrong_return_label_object])
+    assert not supports_explicit_prerequisite(
+        "Can I be refunded before support confirms eligibility?",
+        [related_but_incomplete],
+    )
+    assert supports_explicit_prerequisite(
+        "Can I discard the damaged item before support instructs me?",
+        [discard_instruction],
+    )
+    assert supports_explicit_prerequisite(
+        "Must a delayed shipment wait before contacting support?",
+        [related_but_incomplete],
+    )
+    assert supports_explicit_prerequisite("What is the return window?", [related_but_incomplete])
 
 
 def test_inmemory_published_stale_record_is_excluded_before_ranking() -> None:

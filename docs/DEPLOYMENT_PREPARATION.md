@@ -25,7 +25,7 @@ messages.
 
 ## Local commands used by this repository
 
-From `F:\ResolveAI`:
+From the repository root:
 
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
@@ -47,15 +47,36 @@ npm.cmd run typecheck
 npm.cmd run build
 ```
 
-For a PostgreSQL deployment or staging database, apply the checked-in schema
-from `backend/` only after reviewing the target and taking its backup:
+For a PostgreSQL deployment or staging database, first set
+`RESOLVEAI_DATABASE_URL` in the trusted shell/service environment to the
+explicitly reviewed target and take its backup. `backend/migrations/env.py`
+uses this variable to override the local fallback URL in `backend/alembic.ini`;
+Alembic does not fail closed if that variable is omitted, so do not run the
+migration command without it.
 
 ```powershell
+if ([string]::IsNullOrWhiteSpace($env:RESOLVEAI_DATABASE_URL)) {
+    throw 'Set RESOLVEAI_DATABASE_URL to the reviewed PostgreSQL target before running Alembic.'
+}
 Set-Location backend
+..\.venv\Scripts\python.exe -m alembic -c alembic.ini heads
+if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the Alembic code head; stop before migration.' }
+..\.venv\Scripts\python.exe -m alembic -c alembic.ini current
+if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the target database revision; stop before migration.' }
 ..\.venv\Scripts\python.exe -m alembic -c alembic.ini upgrade head
+if ($LASTEXITCODE -ne 0) { throw 'Migration failed; do not admit traffic.' }
+..\.venv\Scripts\python.exe -m alembic -c alembic.ini current
+if ($LASTEXITCODE -ne 0) { throw 'Could not verify the applied revision.' }
 ```
 
-The current Alembic head must be inspected with `alembic current`; do not use a
+The repository migration environment reads `RESOLVEAI_DATABASE_URL` when it is
+present, but otherwise uses the local URL from `backend/alembic.ini`; Alembic
+itself does not require the variable. The explicit PowerShell preflight above
+is therefore mandatory before a deployment migration.
+
+Use `alembic heads` to inspect the code-defined migration head (`20261204_13`)
+and `alembic current` to inspect the revision applied to the selected database;
+after upgrading, verify that `current` is `20261204_13`. Do not use a
 destructive automatic downgrade as a deployment rollback. A rollback requires a
 separate reviewed change and an explicitly selected previous revision.
 
@@ -85,7 +106,7 @@ RESOLVEAI_PRODUCTION_AUTH_ENABLED=true
 RESOLVEAI_PRODUCTION_AUTH_USERS_JSON=<private JSON of provisioned scrypt hashes>
 RESOLVEAI_PRODUCTION_SESSION_TTL_SECONDS=3600
 RESOLVEAI_TRUSTED_PROXY_IPS=<only the explicitly trusted proxy CIDRs>
-RESOLVEAI_SUPPORTED_AMBIC_HEAD=20261202_12
+RESOLVEAI_SUPPORTED_ALEMBIC_HEAD=20261204_13
 RESOLVEAI_POLICY_RETRIEVAL=semantic
 RESOLVEAI_SENTENCE_TRANSFORMER_MODEL=sentence-transformers/all-MiniLM-L6-v2
 RESOLVEAI_EXTERNAL_INFERENCE_ENABLED=false
@@ -170,7 +191,7 @@ When provisioned production authentication uses PostgreSQL, sessions and
 admission windows are shared and revocable across app instances. SQLite/demo
 mode intentionally remains process-local and synthetic-only. `/readyz` fails
 closed when PostgreSQL is unavailable, any required table is missing, or
-`alembic_version` is not `20261202_12`; it never runs a migration. A hosted
+`alembic_version` is not `20261204_13`; it never runs a migration. A hosted
 deployment still needs an explicit PostgreSQL connection and browser
 cross-origin validation before claiming readiness.
 

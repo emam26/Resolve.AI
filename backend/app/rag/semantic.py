@@ -8,6 +8,7 @@ with injected vectors without requiring a model download or a live service.
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Protocol, Sequence
 
 from .models import PolicyAudience, PolicyEvidence, PolicyRecord
@@ -76,6 +77,61 @@ _APPLICABILITY_TERM_ALIASES = {
     "requires": "require",
     "requests": "request",
     "returns": "return",
+}
+_PREREQUISITE_TERM_ALIASES = {
+    "approved": "approve",
+    "approves": "approve",
+    "approving": "approve",
+    "canceled": "cancel",
+    "canceling": "cancel",
+    "cancelled": "cancel",
+    "cancelling": "cancel",
+    "confirmed": "confirm",
+    "confirms": "confirm",
+    "deleted": "delete",
+    "deleting": "delete",
+    "discarded": "discard",
+    "discarding": "discard",
+    "eligibility": "eligible",
+    "exchanged": "exchange",
+    "exchanging": "exchange",
+    "issued": "issue",
+    "issuing": "issue",
+    "instruct": "instruction",
+    "instructs": "instruction",
+    "instructions": "instruction",
+    "refunded": "refund",
+    "refunding": "refund",
+    "shipped": "ship",
+    "shipping": "ship",
+    "sending": "send",
+    "sent": "send",
+}
+_PREREQUISITE_ACTIONS = frozenset(
+    {
+        "approve",
+        "cancel",
+        "delete",
+        "discard",
+        "dispose",
+        "exchange",
+        "issue",
+        "refund",
+        "send",
+        "ship",
+    }
+)
+_PREREQUISITE_FILLER_TERMS = frozenset(
+    {"back", "be", "been", "being", "could", "please", "should", "would"}
+)
+_PREREQUISITE_OBJECT_ALIASES = {
+    "damaged": frozenset({"damaged", "item"}),
+    "item": frozenset({"item", "product"}),
+    "package": frozenset({"package", "packaging"}),
+    # The published returns policy phrases the object as "item". Do not
+    # equate a literal "return" token with the returned item: compounds such
+    # as "return label" are a different object.
+    "return": frozenset({"item"}),
 }
 
 
@@ -330,6 +386,110 @@ def is_applicable_policy_evidence(
     return anchor_terms.issubset(text_terms)
 
 
+def supports_explicit_prerequisite(
+    query: str,
+    evidence: Sequence[PolicyEvidence],
+) -> bool:
+    """Require policy text to support both sides of an explicit ``before``.
+
+    Similarity alone can rank a generally related refund policy above a
+    specific procedure. For high-impact actions (such as sending, discarding,
+    refunding, or approving), the selected policy relation segment must
+    contain the ``before`` relation, the action, and an anchor from the
+    prerequisite clause. If the query names an object, that object (or a
+    narrow known synonym) must also occur in that segment. Ordinary sequencing
+    questions continue through the unchanged semantic score gate. This is
+    deliberately fail-closed and does not change the threshold.
+    """
+
+    query_terms = _applicability_terms(query)
+    try:
+        relation_index = query_terms.index("before")
+    except ValueError:
+        return True
+    if not evidence:
+        return False
+
+    action_terms = _prerequisite_anchors(query_terms[:relation_index])
+    prerequisite_terms = _prerequisite_anchors(query_terms[relation_index + 1 :])
+    protected_actions = action_terms & _PREREQUISITE_ACTIONS
+    if not protected_actions:
+        return True
+    if not prerequisite_terms:
+        return False
+    target_terms = _prerequisite_targets(
+        query_terms[:relation_index], protected_actions
+    )
+
+    relation_segments = re.split(r"(?<=[.!?;])\s+|[\r\n]+", evidence[0].text)
+    for segment in relation_segments:
+        segment_terms = _applicability_terms(segment)
+        raw_terms = set(segment_terms)
+        policy_terms = {
+            _PREREQUISITE_TERM_ALIASES.get(term, term) for term in raw_terms
+        }
+        if "before" not in policy_terms:
+            continue
+        policy_terms -= _APPLICABILITY_GENERIC_TERMS
+        if not (
+            protected_actions & policy_terms
+            and prerequisite_terms & policy_terms
+        ):
+            continue
+        normalized_segment_terms = tuple(
+            _PREREQUISITE_TERM_ALIASES.get(term, term) for term in segment_terms
+        )
+        if target_terms and not _action_is_linked_to_target(
+            normalized_segment_terms, protected_actions, target_terms
+        ):
+            continue
+        return True
+    return False
+
+
+def _prerequisite_anchors(terms: Sequence[str]) -> set[str]:
+    return {
+        _PREREQUISITE_TERM_ALIASES.get(term, term)
+        for term in terms
+        if term not in _APPLICABILITY_GENERIC_TERMS
+        and term not in _APPLICABILITY_STOPWORDS
+        and term not in _PREREQUISITE_FILLER_TERMS
+    }
+
+
+def _prerequisite_targets(
+    terms: Sequence[str], protected_actions: set[str]
+) -> set[str]:
+    targets: set[str] = set()
+    for term in terms:
+        normalized = _PREREQUISITE_TERM_ALIASES.get(term, term)
+        if (
+            normalized in protected_actions
+            or term in _APPLICABILITY_STOPWORDS
+            or term in _PREREQUISITE_FILLER_TERMS
+        ):
+            continue
+        targets.update(_PREREQUISITE_OBJECT_ALIASES.get(normalized, {normalized}))
+    return targets
+
+
+def _action_is_linked_to_target(
+    terms: Sequence[str],
+    actions: set[str],
+    targets: set[str],
+) -> bool:
+    """Require a named object to be adjacent to the policy's action verb."""
+
+    return any(
+        term in actions
+        and (
+            (index > 0 and terms[index - 1] in targets)
+            or (index + 1 < len(terms) and terms[index + 1] in targets)
+        )
+        for index, term in enumerate(terms)
+    )
+
+
 def _applicability_terms(value: str) -> tuple[str, ...]:
     return tuple(
         _APPLICABILITY_TERM_ALIASES.get(term, term)
@@ -387,4 +547,5 @@ __all__ = [
     "cosine_similarity",
     "is_applicable_policy_evidence",
     "is_sufficient_semantic_match",
+    "supports_explicit_prerequisite",
 ]

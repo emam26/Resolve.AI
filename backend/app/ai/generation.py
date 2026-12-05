@@ -228,8 +228,16 @@ def build_policy_answer_prompt(
         extra = evidence_extra // remaining_items if remaining_items else 0
         item_budget = minimum + extra
         evidence_extra -= extra
-        text_budget = max(1, item_budget - (1 if item.answer_text else 0))
-        answer_budget = 1 if item.answer_text else 0
+        answer_budget = min(
+            len(item.answer_text), max(1, item_budget // 4)
+        ) if item.answer_text else 0
+        text_budget = max(1, item_budget - answer_budget)
+        if item.answer_text and len(item.evidence.text) < text_budget:
+            unused_text_budget = text_budget - len(item.evidence.text)
+            answer_budget = min(
+                len(item.answer_text), answer_budget + unused_text_budget
+            )
+            text_budget = max(1, item_budget - answer_budget)
         bounded_policy = item.evidence.model_copy(
             update={"text": _clip_untrusted_text(item.evidence.text, text_budget)}
         )

@@ -435,6 +435,216 @@ def test_experiment_budget_from_settings_requires_explicit_nonzero_enablement() 
     assert snapshot.concurrency_limit == 2
 
 
+def test_evaluation_authorization_binds_allowlist_budget_and_is_single_use(tmp_path) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'evaluation-auth.db'}"
+    now = datetime.now(timezone.utc)
+    ledger = QuotaLedger(database_url, reconcile_on_startup=False)
+    grant_id = ledger.issue_evaluation_authorization(
+        "phase04-mock",
+        candidate_model_keys=("gemini:test-model", "groq:test-model"),
+        request_limit=48,
+        token_limit=50_000,
+        max_output_tokens=256,
+        expires_at=now + timedelta(hours=1),
+        now=now,
+    )
+
+    with pytest.raises(QuotaUnavailable, match="differs from its authorization"):
+        ledger.consume_evaluation_authorization(
+            grant_id,
+            "phase04-mock",
+            candidate_model_keys=("gemini:test-model", "groq:other-model"),
+            request_limit=48,
+            token_limit=50_000,
+            max_output_tokens=256,
+            now=now,
+        )
+    assert ledger.consume_evaluation_authorization(
+        grant_id,
+        "phase04-mock",
+        candidate_model_keys=("groq:test-model", "gemini:test-model"),
+        request_limit=48,
+        token_limit=50_000,
+        max_output_tokens=256,
+        now=now,
+    ) == "experiment:phase04-mock"
+    with pytest.raises(QuotaUnavailable, match="already used"):
+        ledger.consume_evaluation_authorization(
+            grant_id,
+            "phase04-mock",
+            candidate_model_keys=("groq:test-model", "gemini:test-model"),
+            request_limit=48,
+            token_limit=50_000,
+            max_output_tokens=256,
+            now=now,
+        )
+    with pytest.raises(QuotaUnavailable, match="single-use"):
+        ledger.issue_evaluation_authorization(
+            "phase04-mock",
+            candidate_model_keys=("groq:test-model",),
+            request_limit=1,
+            token_limit=1_000,
+            max_output_tokens=128,
+            expires_at=now + timedelta(hours=1),
+            now=now,
+        )
+
+
+def test_evaluation_authorization_bounds_models_expiry_and_revocation(tmp_path) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'evaluation-auth-bounds.db'}"
+    now = datetime.now(timezone.utc)
+    ledger = QuotaLedger(database_url, reconcile_on_startup=False)
+    with pytest.raises(ValueError, match="at most two"):
+        ledger.issue_evaluation_authorization(
+            "too-many-models",
+            candidate_model_keys=("groq:a", "groq:b", "groq:c"),
+            request_limit=10,
+            token_limit=10_000,
+            max_output_tokens=128,
+            expires_at=now + timedelta(hours=1),
+            now=now,
+        )
+    with pytest.raises(ValueError, match="bounded tranche"):
+        ledger.issue_evaluation_authorization(
+            "oversized",
+            candidate_model_keys=("groq:a",),
+            request_limit=49,
+            token_limit=10_000,
+            max_output_tokens=128,
+            expires_at=now + timedelta(hours=1),
+            now=now,
+        )
+
+    grant_id = ledger.issue_evaluation_authorization(
+        "revocable",
+        candidate_model_keys=("groq:a",),
+        request_limit=10,
+        token_limit=10_000,
+        max_output_tokens=128,
+        expires_at=now + timedelta(hours=1),
+        now=now,
+    )
+    assert ledger.revoke_evaluation_authorization(grant_id)
+    assert not ledger.revoke_evaluation_authorization(grant_id)
+    with pytest.raises(QuotaUnavailable, match="already used"):
+        ledger.consume_evaluation_authorization(
+            grant_id,
+            "revocable",
+            candidate_model_keys=("groq:a",),
+            request_limit=10,
+            token_limit=10_000,
+            max_output_tokens=128,
+            now=now,
+        )
+
+
+def test_evaluation_authorization_expiry_is_persisted(tmp_path) -> None:
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'evaluation-auth-expiry.db'}"
+    now = datetime.now(timezone.utc)
+    ledger = QuotaLedger(database_url, reconcile_on_startup=False)
+    grant_id = ledger.issue_evaluation_authorization(
+        "expires",
+        candidate_model_keys=("groq:a",),
+        request_limit=10,
+        token_limit=10_000,
+        max_output_tokens=128,
+        expires_at=now + timedelta(minutes=1),
+        now=now,
+    )
+    with pytest.raises(QuotaUnavailable, match="expired"):
+        ledger.consume_evaluation_authorization(
+            grant_id,
+            "expires",
+            candidate_model_keys=("groq:a",),
+            request_limit=10,
+            token_limit=10_000,
+            max_output_tokens=128,
+            now=now + timedelta(minutes=2),
+        )
+    with pytest.raises(QuotaUnavailable, match="already used"):
+        ledger.consume_evaluation_authorization(
+            grant_id,
+            "expires",
+            candidate_model_keys=("groq:a",),
+            request_limit=10,
+            token_limit=10_000,
+            max_output_tokens=128,
+            now=now + timedelta(minutes=2),
+        )
+
+
+def test_experiment_budget_does_not_reset_after_window() -> None:
+    ledger = QuotaLedger()
+    now = datetime.now(timezone.utc)
+    scope = ledger.configure_experiment(
+        "nonrenewable", request_limit=1, token_limit=100, concurrency_limit=1,
+        reset_at=now + timedelta(seconds=1), window_seconds=1,
+    )
+    reservation = ledger.reserve(scope, 10, now)
+    ledger.complete(reservation, 10, now)
+    later = now + timedelta(seconds=2)
+    assert ledger.snapshot(scope, later).requests_used == 1
+    with pytest.raises(QuotaExceeded):
+        ledger.reserve(scope, 10, later)
+
+
+def test_grant_and_scope_creation_are_atomic(tmp_path) -> None:
+    ledger = QuotaLedger(f"sqlite+pysqlite:///{tmp_path / 'atomic.db'}")
+    now = datetime.now(timezone.utc)
+    grant = ledger.issue_evaluation_authorization(
+        "atomic", candidate_model_keys=["groq:model"], request_limit=1,
+        token_limit=100, max_output_tokens=50, expires_at=now + timedelta(hours=1),
+    )
+    config = QuotaScopeConfig(
+        scope_key="experiment:atomic", provider="shared-experiment", request_limit=1,
+        token_limit=100, concurrency_limit=1, window_seconds=60, reset_at=now + timedelta(minutes=1),
+    )
+    args = dict(candidate_model_keys=["groq:model"], request_limit=1,
+                token_limit=100, max_output_tokens=50, scope_configs=(config,))
+    with pytest.raises(QuotaUnavailable):
+        ledger.consume_evaluation_authorization("invalid", "atomic", **args)
+    with pytest.raises(QuotaUnavailable):
+        ledger.snapshot(config.scope_key)
+    bad = QuotaScopeConfig(
+        scope_key="account:groq", provider="groq", request_limit=0,
+        token_limit=100, concurrency_limit=1, window_seconds=60, reset_at=now + timedelta(minutes=1),
+    )
+    with pytest.raises(ValueError):
+        ledger.consume_evaluation_authorization(
+            grant, "atomic", **{**args, "scope_configs": (config, bad)}
+        )
+    with pytest.raises(QuotaUnavailable):
+        ledger.snapshot(config.scope_key)
+    assert ledger.consume_evaluation_authorization(grant, "atomic", **args) == config.scope_key
+    assert ledger.snapshot(config.scope_key).requests_used == 0
+
+
+def test_grant_expiry_checked_after_lock_wait(monkeypatch) -> None:
+    import backend.app.ai.model_control as control
+
+    ledger = QuotaLedger()
+    start = datetime.now(timezone.utc)
+    grant = ledger.issue_evaluation_authorization(
+        "expiry-lock", candidate_model_keys=["groq:model"], request_limit=1,
+        token_limit=100, max_output_tokens=50, expires_at=start + timedelta(seconds=1), now=start,
+    )
+
+    clock = [start]
+
+    class AfterLock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0]
+
+    monkeypatch.setattr(control, "datetime", AfterLock)
+    monkeypatch.setattr(control, "_lock_quota_transaction", lambda session: clock.__setitem__(0, start + timedelta(seconds=2)))
+    with pytest.raises(QuotaUnavailable, match="expired"):
+        ledger.consume_evaluation_authorization(
+            grant, "expiry-lock", candidate_model_keys=["groq:model"],
+            request_limit=1, token_limit=100, max_output_tokens=50,
+        )
+
+
 def test_experiment_capacity_survives_restart_and_reconciliation(tmp_path) -> None:
     database_url = f"sqlite+pysqlite:///{tmp_path / 'experiment.db'}"
     ledger = QuotaLedger(database_url)
