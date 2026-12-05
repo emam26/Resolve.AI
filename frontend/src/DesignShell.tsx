@@ -88,7 +88,7 @@ export function DesignShell({surface,navigate,children,actor,handoffs,pending,al
         }
       }}>
         <button ref={closeButton} className="btn mobile-nav-close" type="button" onClick={() => closeMobileMenu()}>Close navigation</button>
-        <div className="brand"><img className="shell-brand" src="/branding/resolveai-logo-dark.svg" alt="ResolveAI"/><div className="namestack brandsub">Customer operations</div></div>
+        <div className="brand"><span className="brand-mark-frame shell-brand-frame" aria-hidden="true"><img className="shell-brand brand-mark-image" src={`${import.meta.env.BASE_URL}branding/resolveai-mark.png`} alt=""/></span><div className="brand-copy"><strong>ResolveAI</strong><span className="brandsub">Customer operations</span></div></div>
         <div className="workspace-pill" aria-label="Current workspace">
           <div className="ws-icon" aria-hidden="true"><Icon name="store" size={17} /></div>
           <div className="ws-meta"><b>ShopEase Workspace</b><span>{production ? "Merchant workspace" : "Fictional merchant"}</span></div>

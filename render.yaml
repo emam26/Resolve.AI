@@ -17,7 +17,7 @@ services:
       - key: RESOLVEAI_PRODUCTION_AUTH_ENABLED
         value: "true"
       - key: RESOLVEAI_SUPPORTED_ALEMBIC_HEAD
-        value: "20261202_12"
+        value: "20261204_13"
       - key: RESOLVEAI_POLICY_RETRIEVAL
         value: semantic
       - key: RESOLVEAI_EXTERNAL_INFERENCE_ENABLED

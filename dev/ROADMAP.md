@@ -31,7 +31,7 @@ Existing docs report M23 local evidence (344 passed / 42 skipped, 108 opt-in PG 
 
 ## Design constraints
 
-Retain the navy/teal UI and current API contracts. Production must not expose bundled synthetic order/policy fallback. Customer order ownership and published active policy evidence are server-enforced. Human takeover blocks autonomous replies. Refund approvals never move funds. No need for microservices, new vector database, or unrelated abstractions.
+Use the owner-approved Slate & Indigo UI and selected ResolveAI brand mark described in docs/design/brand-guidelines.md; older navy/teal references are historical and are not a direction to restore that palette. Preserve current API contracts. Production must not expose bundled synthetic order/policy fallback. Customer order ownership and published active policy evidence are server-enforced. Human takeover blocks autonomous replies. Refund approvals never move funds. No need for microservices, new vector database, or unrelated abstractions.
 
 ## Findings, evidence and limits
 

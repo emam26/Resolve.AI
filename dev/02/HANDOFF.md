@@ -4,7 +4,7 @@
 
 ## 0. Operating agreement
 
-Read root AGENTS.md, dev/README.md, dev/ROADMAP.md, and only relevant sections of docs/PROJECT_STATE.md, docs/CONTRACTS.md and docs/TEAM_WORKFLOW.md. Use repo reuse-first, review-change and policy-rag-check guidance when applicable. Source/tests take precedence over stale documentation. Keep the existing modular monolith, API contracts, roles, navy/teal design and synthetic V1 scope.
+Read root AGENTS.md, dev/README.md, dev/ROADMAP.md, and only relevant sections of docs/PROJECT_STATE.md, docs/CONTRACTS.md and docs/TEAM_WORKFLOW.md. Use repo reuse-first, review-change and policy-rag-check guidance when applicable. Source/tests take precedence over stale documentation. Keep the existing modular monolith, API contracts, roles, owner-approved Slate & Indigo design (see docs/design/brand-guidelines.md) and synthetic V1 scope.
 
 Implement, test, review, correct, locally commit, and proceed automatically through the milestones. Do not stop after planning or after the first completed milestone. Do not ask routine approval questions. Continue safe independent work if an earlier task is blocked. Maximum two failed attempts on the same cause, then change approach or record a blocker and move on. Finish after the defined queue, or checkpoint if tool/usage limits or an unsafe condition prevent further progress. Do not run indefinitely, create filler tasks, or promise an unattended background process.
 

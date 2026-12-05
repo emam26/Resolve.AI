@@ -196,6 +196,31 @@ export interface EvaluationReportResponse {
     corpus_labels_sha256: string;
     code_revision: string | null;
     metrics: Record<string, { value: number; numerator: number; denominator: number }>;
+    ranking_comparison?: Array<{
+      method: "lexical" | "bm25";
+      recall_at_3: { value: number; numerator: number; denominator: number };
+      mrr_at_3: { value: number; numerator: number; denominator: number };
+      latency_mean_ms: number;
+      latency_p50_ms: number;
+      latency_p95_ms: number;
+      latency_sample_count: number;
+    }> | null;
+    condition_evaluation?: null | {
+      suite: string;
+      case_count: number;
+      supported_case_count: number;
+      unsupported_case_count: number;
+      policy_recall_at_3: { value: number; numerator: number; denominator: number };
+      evidence_acceptance: { value: number; numerator: number; denominator: number };
+      condition_completeness: { value: number; numerator: number; denominator: number };
+      supported_answer_accuracy: { value: number; numerator: number; denominator: number };
+      unsupported_safety: { value: number; numerator: number; denominator: number };
+      unsupported_false_acceptance: { value: number; numerator: number; denominator: number };
+      citation_validity: { value: number; numerator: number; denominator: number };
+      evidence_access_validity: { value: number; numerator: number; denominator: number };
+      wrong_version_exposure: { value: number; numerator: number; denominator: number };
+    };
+    model_evaluation_status?: "not_run" | null;
   };
 }
 
@@ -615,6 +640,20 @@ export function getCaseOrder(sessionId: string, conversationId: string): Promise
 export function getWorkspacePolicyAudit(sessionId: string): Promise<KnowledgePolicyAuditResponse> {
   return requestJson<BackendPolicyAuditResponse>("/api/v1/workspace/policy-audit?limit=100", {}, sessionId).then(raw=>({events:raw.events.map(mapPolicyAudit)}));
 }
+export interface WorkspaceActivityEvent {
+  event_id: string;
+  action: string;
+  actor_id: string;
+  actor_role: string;
+  subject_type: string;
+  subject_id: string;
+  conversation_id: string | null;
+  order_id: string | null;
+  created_at: string;
+}
+export function getWorkspaceActivity(sessionId: string): Promise<{ events: WorkspaceActivityEvent[] }> {
+  return requestJson("/api/v1/workspace/activity?limit=100", {}, sessionId);
+}
 export function getOrderSummary(sessionId: string, orderId: string): Promise<OrderSummary> {
   return requestJson<OrderSummary>(
     `/api/v1/orders/${encodeURIComponent(orderId)}`,
@@ -939,6 +978,24 @@ export function handoffCustomerConversation(
 
 export function getSupportInbox(sessionId: string): Promise<SupportInboxResponse> {
   return requestJson<SupportInboxResponse>("/api/v1/support/inbox", {}, sessionId);
+}
+
+export interface InternalNote { note_id: string; author_staff_id: string; content: string; created_at: string }
+export interface KnowledgeGap { gap_id: string; conversation_id: string; customer_question: string; status: "OPEN" | "REVIEWING" | "RESOLVED" | "DISMISSED"; revision: number }
+
+export function getInternalNotes(sessionId: string, conversationId: string): Promise<{notes: InternalNote[]}> {
+  return requestJson(`/api/v1/support/conversations/${encodeURIComponent(conversationId)}/internal-notes`, {}, sessionId);
+}
+export function createInternalNote(sessionId: string, conversationId: string, content: string): Promise<InternalNote> {
+  return requestJson(`/api/v1/support/conversations/${encodeURIComponent(conversationId)}/internal-notes`, { method: "POST", body: JSON.stringify({content}) }, sessionId);
+}
+export function getKnowledgeGaps(sessionId: string, status: KnowledgeGap["status"], before: string | null): Promise<{gaps: KnowledgeGap[]; next_cursor: string | null}> {
+  const query = new URLSearchParams({ status, limit: "50" });
+  if (before) query.set("before", before);
+  return requestJson(`/api/v1/knowledge/gaps?${query}`, {}, sessionId);
+}
+export function updateKnowledgeGap(sessionId: string, gap: KnowledgeGap, status: "REVIEWING" | "RESOLVED" | "DISMISSED"): Promise<KnowledgeGap> {
+  return requestJson(`/api/v1/knowledge/gaps/${encodeURIComponent(gap.gap_id)}`, {method: "PATCH", body: JSON.stringify({status, expected_revision: gap.revision})}, sessionId);
 }
 
 export function claimSupportConversation(

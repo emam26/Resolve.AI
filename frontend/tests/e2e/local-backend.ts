@@ -12,6 +12,7 @@ export function localBackendEnv(frontendPort: string): Record<string, string> {
   return {
     ...clearedProviders,
     RESOLVEAI_PLAYWRIGHT_FRONTEND_PORT: frontendPort,
+    RESOLVEAI_PLAYWRIGHT_LOGIN_RATE_LIMIT: "100",
     HF_HUB_OFFLINE: "1", TRANSFORMERS_OFFLINE: "1",
     RESOLVEAI_DATABASE_URL: "sqlite+pysqlite:///:memory:", DATABASE_URL: "",
     RESOLVEAI_COMMERCE_DATABASE_URL: "", RESOLVEAI_ENVIRONMENT: "local",

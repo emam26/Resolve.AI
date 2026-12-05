@@ -2,10 +2,8 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import {
   getCaseOrder,
   getSupportInbox,
-  getWorkspacePolicyAudit,
   getKnowledgePolicies,
   getKnowledgePolicy,
-  type KnowledgePolicyAuditEvent,
   type KnowledgePolicySummary,
   type KnowledgePolicyDetail,
   type SupportConversationSummary,
@@ -16,8 +14,9 @@ import { Icon, PageHeading, type Surface } from './DesignShell';
 import PolicyPreview from './PolicyPreview';
 import EvaluationReport from './EvaluationReport';
 import AiGatewayMonitor from './AiGatewayMonitor';
+import ActivityHistory from './ActivityHistory';
 
-type LoadingAction = 'cases' | 'order' | 'catalog' | 'document' | 'audit';
+type LoadingAction = 'cases' | 'order' | 'catalog' | 'document';
 
 function Panel({
   title,
@@ -96,7 +95,6 @@ export default function ExtraSurface({
   const [loadingAction, setLoadingAction] = useState<LoadingAction | null>(null);
   const [step, setStep] = useState(0);
   const [cases, setCases] = useState<SupportConversationSummary[] | null>(null);
-  const [audits, setAudits] = useState<KnowledgePolicyAuditEvent[] | null>(null);
   const [policies, setPolicies] = useState<KnowledgePolicySummary[] | null>(null);
   const [detail, setDetail] = useState<KnowledgePolicyDetail | null>(null);
   const [selectedPolicy, setSelectedPolicy] = useState<KnowledgePolicySummary | null>(null);
@@ -166,20 +164,6 @@ export default function ExtraSurface({
       setDetail(await getKnowledgePolicy(session.session_id, policy.document_id, policy.document_version));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Policy unavailable.');
-    } finally {
-      setLoadingAction(null);
-    }
-  }
-
-  async function loadAudit() {
-    if (!session || loading) return;
-    setLoadingAction('audit');
-    setError('');
-    setAudits(null);
-    try {
-      setAudits((await getWorkspacePolicyAudit(session.session_id)).events);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Audit unavailable.');
     } finally {
       setLoadingAction(null);
     }
@@ -424,26 +408,13 @@ export default function ExtraSurface({
 
   if (surface === 'audit') {
     return <>
-      <PageHeading title="Audit history" subtitle="Recorded policy lifecycle events." actions={button('Knowledge base', 'knowledge')} />
-      <Unavailable>Policy audit only. The current backend does not expose a unified conversation, refund and integration audit stream.</Unavailable>
-      {alert}
-      <Panel title="Policy activity log" subtitle="Latest 100 persisted events · merchant admin only" busy={loadingAction === 'audit'}>
+      <PageHeading title="Audit history" subtitle="Recorded workspace activity." actions={button('Knowledge base', 'knowledge')} />
+      <Unavailable>Recent recorded operational and policy events only; this is not a complete audit of every workspace or integration action.</Unavailable>
+      {notice && <div className="flag warning" role="alert">{notice}</div>}
+      <Panel title="Activity history" subtitle="Latest 100 recorded events · merchant admin only">
         {!session
           ? <button className="btn primary" type="button" onClick={startSession} disabled={starting}>{starting ? 'Starting workspace session…' : 'Start Demo Workspace session'}</button>
-          : <button className="btn" type="button" onClick={() => void loadAudit()} disabled={loading}>
-            {loadingAction === 'audit' ? 'Loading…' : 'Refresh audit history'}
-          </button>}
-        <div className="tablewrap" style={{ marginTop: 18 }}>
-          <table className="table">
-            <thead><tr>{['Time', 'Event', 'Actor', 'Document', 'Version'].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
-            <tbody>{audits?.map((event) => <tr key={event.event_id}>
-              <td>{event.created_at}</td><td>{event.action}</td><td>{event.actor_id}</td><td>{event.document_id}</td><td>{event.document_version}</td>
-            </tr>)}</tbody>
-          </table>
-        </div>
-        {session && loadingAction === 'audit' && <p className="helper" role="status" aria-live="polite">Loading policy audit events…</p>}
-        {session && !loading && !error && audits === null && <p className="helper">Refresh audit history to load persisted policy events.</p>}
-        {session && !loading && audits?.length === 0 && <p className="helper" role="status" aria-live="polite">No policy audit events were returned.</p>}
+          : <ActivityHistory key={`${session.actor.actor_id}:${session.session_id}`} sessionId={session.session_id} />}
       </Panel>
     </>;
   }

@@ -36,7 +36,7 @@ from sqlalchemy.pool import StaticPool
 
 
 DEFAULT_DATABASE_URL: Final = "sqlite+pysqlite:///:memory:"
-SUPPORTED_ALEMBIC_HEAD: Final = "20261202_12"
+SUPPORTED_ALEMBIC_HEAD: Final = "20261204_13"
 REQUIRED_POSTGRES_TABLES: Final = frozenset(
     {
         "alembic_version",
@@ -55,6 +55,7 @@ REQUIRED_POSTGRES_TABLES: Final = frozenset(
         "ai_model_registry",
         "ai_quota_windows",
         "ai_quota_reservations",
+        "ai_evaluation_authorizations",
         "auth_sessions",
         "auth_admission_windows",
         "internal_notes",

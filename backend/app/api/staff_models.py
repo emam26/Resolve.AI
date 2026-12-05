@@ -191,6 +191,7 @@ class KnowledgeGapResponse(StaffModel):
 
 class KnowledgeGapListResponse(StaffModel):
     gaps: list[KnowledgeGapResponse]
+    next_cursor: str | None = None
 
 
 class UpdateKnowledgeGapRequest(StaffModel):

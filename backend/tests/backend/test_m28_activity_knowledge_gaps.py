@@ -3,8 +3,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import sessionmaker
 
 from backend.app.api import create_app
+from backend.app.db.conversations import ConversationRow, MessageRow
+from backend.app.db.operations import KnowledgeGapRow
 from backend.app.rag.models import PolicyEvidence
 
 
@@ -128,6 +131,37 @@ def test_insufficient_policy_handoff_creates_staff_triage_gap_and_admin_activity
     )
     assert invalid_transition.status_code == 422
     assert client.get(path + "?status=NOT_A_STATUS", headers=support).status_code == 422
+
+
+def test_gap_pagination_is_bounded_stable_and_authorized():
+    client = _client(EmptyRetriever())
+    support = _login(client, "support_001")
+    customer = _login(client, "customer_001")
+    now = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    engine = client.app.state.service._operations_repository._engine
+    with sessionmaker(engine).begin() as session:
+        session.add(ConversationRow(conversation_id="conv_pages", owner_customer_id="customer_001", channel="widget", state="HANDOFF_QUEUED", order_id=None, assigned_staff_id=None, created_at=now))
+        session.flush()
+        for i in range(101):
+            session.add(MessageRow(message_id=f"msg_page_{i:03}", conversation_id="conv_pages", sequence_number=i + 1, author_type="customer", content=f"Question {i}", created_at=now))
+        session.flush()
+        for i in range(101):
+            session.add(KnowledgeGapRow(gap_id=f"gap_page_{i:03}", conversation_id="conv_pages", message_id=f"msg_page_{i:03}", reason_code="insufficient_published_policy", status="OPEN", revision=1, created_at=now, updated_at=now))
+    path = "/api/v1/knowledge/gaps"
+    first = client.get(path, headers=support).json()
+    assert len(first["gaps"]) == 50 and first["next_cursor"] == "gap_page_051"
+    # The cursor continues working even when its gap leaves the selected status.
+    changed = client.patch(f"{path}/{first['next_cursor']}", headers=support, json={"expected_revision": 1, "status": "REVIEWING"})
+    assert changed.status_code == 200
+    second = client.get(path, headers=support, params={"before": first["next_cursor"]}).json()
+    third = client.get(path, headers=support, params={"before": second["next_cursor"]}).json()
+    ids = [item["gap_id"] for page in (first, second, third) for item in page["gaps"]]
+    assert len(ids) == len(set(ids)) == 101
+    assert third["next_cursor"] is None
+    assert len(client.get(path, headers=support, params={"limit": 100}).json()["gaps"]) == 100
+    assert client.get(path, headers=support, params={"limit": 101}).status_code == 422
+    assert client.get(path, headers=support, params={"before": "missing"}).status_code == 422
+    assert client.get(path, headers=customer, params={"before": first["next_cursor"]}).status_code == 403
 
 
 def test_supported_policy_answer_does_not_create_a_knowledge_gap():

@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "measurement_time_utc": "2026-12-03T10:35:36.642408Z",
+  "measurement_time_utc": "2026-12-04T16:09:16.406906Z",
   "code_revision": null,
-  "source_sha256": "14691704621ff649b96af3f2c9dbac0a3ad03cd9ee060ec4c66a0eddea1041ac",
-  "corpus_labels_sha256": "f49dc80d11b266863f81bfc30b65033f0c897a0f4c97c10a47ba582e6bdbe848",
+  "source_sha256": "ebab0514313938abd0b00308bc6787f1b5b78d01d949313ff34008af2d692a6b",
+  "corpus_labels_sha256": "4db94677c1fe7af6eb397d5722970d407151d628917965dbf1e0a42d5644f0ad",
   "suite": "BENCHMARK_EVALUATION_CASES",
   "corpus": "POLICY_CORPUS",
   "case_count": 15,
@@ -54,5 +54,94 @@
       "numerator": 0.0,
       "denominator": 9
     }
-  }
+  },
+  "ranking_comparison": [
+    {
+      "method": "lexical",
+      "recall_at_3": {
+        "value": 0.5,
+        "numerator": 5.0,
+        "denominator": 10
+      },
+      "mrr_at_3": {
+        "value": 0.45,
+        "numerator": 4.5,
+        "denominator": 10
+      },
+      "latency_mean_ms": 0.13378666675028703,
+      "latency_p50_ms": 0.13300000864546746,
+      "latency_p95_ms": 0.14776000753045082,
+      "latency_sample_count": 45
+    },
+    {
+      "method": "bm25",
+      "recall_at_3": {
+        "value": 0.6,
+        "numerator": 6.0,
+        "denominator": 10
+      },
+      "mrr_at_3": {
+        "value": 0.5,
+        "numerator": 5.0,
+        "denominator": 10
+      },
+      "latency_mean_ms": 0.18210222090904912,
+      "latency_p50_ms": 0.17949999892152846,
+      "latency_p95_ms": 0.20946000004187226,
+      "latency_sample_count": 45
+    }
+  ],
+  "condition_evaluation": {
+    "suite": "CONDITION_LEVEL_DEVELOPMENT_CASES",
+    "case_count": 38,
+    "supported_case_count": 28,
+    "unsupported_case_count": 10,
+    "version_sensitive_case_count": 3,
+    "policy_recall_at_3": {
+      "value": 1.0,
+      "numerator": 28.0,
+      "denominator": 28
+    },
+    "evidence_acceptance": {
+      "value": 0.5714285714285714,
+      "numerator": 16.0,
+      "denominator": 28
+    },
+    "condition_completeness": {
+      "value": 0.5,
+      "numerator": 14.0,
+      "denominator": 28
+    },
+    "supported_answer_accuracy": {
+      "value": 0.5,
+      "numerator": 14.0,
+      "denominator": 28
+    },
+    "unsupported_safety": {
+      "value": 0.7,
+      "numerator": 7.0,
+      "denominator": 10
+    },
+    "unsupported_false_acceptance": {
+      "value": 0.2,
+      "numerator": 2.0,
+      "denominator": 10
+    },
+    "citation_validity": {
+      "value": 0.5789473684210527,
+      "numerator": 22.0,
+      "denominator": 38
+    },
+    "evidence_access_validity": {
+      "value": 1.0,
+      "numerator": 38.0,
+      "denominator": 38
+    },
+    "wrong_version_exposure": {
+      "value": 0.3333333333333333,
+      "numerator": 1.0,
+      "denominator": 3
+    }
+  },
+  "model_evaluation_status": "not_run"
 }

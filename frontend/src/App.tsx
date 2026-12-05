@@ -44,6 +44,7 @@ import {
   type Surface,
 } from "./DesignShell";
 import ExtraSurface from "./ExtraSurface";
+import { SupportKnowledgeGaps, SupportNotes } from "./SupportNotes";
 
 type NoticeKind = "error" | "denial";
 
@@ -113,7 +114,7 @@ export default function App() {
     catch(e){forgetProductionCsrf();setError(noticeFromError(e).message);}
     finally{setPassword("");setBusy(false);}
   }
-  return <main className="secure-login"><section className="card pad secure-login-card"><img src="/branding/resolveai-logo-dark.svg" className="secure-login-logo" alt="ResolveAI"/><div className="eyebrow">MERCHANT OPERATIONS</div><h1 className="heading">Welcome back.</h1><p className="subtitle">Sign in with your provisioned ResolveAI account.</p><form className="stack" onSubmit={signIn}><label className="field">Username<input className="input" autoComplete="username" required value={username} onChange={e=>setUsername(e.target.value)}/></label><label className="field">Password<input className="input" type="password" autoComplete="current-password" required value={password} onChange={e=>setPassword(e.target.value)}/></label><button className="btn primary" disabled={busy}>{busy?"Signing in…":"Sign in"}</button>{error&&<div className="flag warning" role="alert">{error}</div>}</form></section></main>;
+  return <main className="secure-login"><section className="card pad secure-login-card"><span className="brand-mark-frame secure-login-logo-frame"><img src={`${import.meta.env.BASE_URL}branding/resolveai-mark.png`} className="secure-login-logo brand-mark-image" alt="ResolveAI"/></span><div className="eyebrow">MERCHANT OPERATIONS</div><h1 className="heading">Welcome back.</h1><p className="subtitle">Sign in with your provisioned ResolveAI account.</p><form className="stack" onSubmit={signIn}><label className="field">Username<input className="input" autoComplete="username" required value={username} onChange={e=>setUsername(e.target.value)}/></label><label className="field">Password<input className="input" type="password" autoComplete="current-password" required value={password} onChange={e=>setPassword(e.target.value)}/></label><button className="btn primary" disabled={busy}>{busy?"Signing in…":"Sign in"}</button>{error&&<div className="flag warning" role="alert">{error}</div>}</form></section></main>;
 }
 function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoLoginResponse;onSignedOut?:(message?:string)=>void}) {
   const querySurface = new URLSearchParams(window.location.search).get("surface");
@@ -668,14 +669,9 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
           <span className="sr-only" id="widget-title">Customer support</span>
           <section className="chat-card widget-frame" aria-labelledby="chat-title">
             <div className="chat-header widget-head">
-              <img
-                className="chat-avatar"
-                src={`${import.meta.env.BASE_URL}branding/favicon.svg`}
-                width={40}
-                height={40}
-                alt=""
-                aria-hidden="true"
-              />
+              <span className="brand-mark-frame chat-avatar-frame" aria-hidden="true">
+                <img className="chat-avatar brand-mark-image" src={`${import.meta.env.BASE_URL}branding/resolveai-mark.png`} alt="" />
+              </span>
               <div>
                 <ChatHeading id="chat-title">ShopEase support</ChatHeading>
                 <p>Powered by ResolveAI</p>
@@ -920,6 +916,8 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
                 <span>{inboxLoadError.message} {supportInbox.length > 0 && "Showing the last loaded conversations. "}Use Refresh inbox to try again.</span>
               </div>}
 
+              <SupportKnowledgeGaps sessionId={staffSession.session_id} />
+
               <div className="staff-workspace card inbox">
                 <aside className="inbox-list-panel col-left" aria-label="Support conversation queue" aria-busy={isInboxLoading}>
                   <div className="inbox-list-heading">
@@ -1028,6 +1026,8 @@ function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoL
                           ))
                         )}
                       </div>
+
+                      <SupportNotes key={`${staffSession.session_id}:${selectedSupportConversation.conversation_id}`} sessionId={staffSession.session_id} conversationId={selectedSupportConversation.conversation_id} active={selectedSupportConversation.state === "HUMAN_ACTIVE" && selectedSupportConversation.assigned_staff_id === staffSession.actor.actor_id} />
 
                       {selectedSupportConversation.state === "HUMAN_ACTIVE" ? (
                         <>

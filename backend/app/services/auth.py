@@ -53,7 +53,7 @@ def _b64decode(value: str, *, label: str) -> bytes:
 
 
 def hash_password(password: str, *, salt: bytes | None = None) -> str:
-    """Create the supported scrypt format for provisioning tests/tools only."""
+    """Create the supported scrypt format for provisioning and dummy checks."""
 
     if not isinstance(password, str) or not 12 <= len(password) <= 256:
         raise ValueError("password must contain 12 to 256 characters")
@@ -69,6 +69,9 @@ def hash_password(password: str, *, salt: bytes | None = None) -> str:
     )
     encode = lambda value: base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
     return f"scrypt$16384$8$1${encode(salt)}${encode(digest)}"
+
+
+_DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(32))
 
 
 def _verify_password(password: str, encoded: str) -> bool:
@@ -210,9 +213,13 @@ class AuthSessionStore:
 
     def login(self, username: str, password: str) -> tuple[str, ActorSummary] | None:
         account = self._accounts.get(username.strip().casefold())
-        if account is None or not isinstance(password, str):
+        if not isinstance(password, str):
             return None
-        if not _verify_password(password, account.password_hash):
+        # Keep scrypt work comparable for unknown users, avoiding a fast
+        # username-existence signal; absent accounts are still rejected below.
+        password_hash = account.password_hash if account is not None else _DUMMY_PASSWORD_HASH
+        password_matches = _verify_password(password, password_hash)
+        if account is None or not password_matches:
             return None
         token = secrets.token_urlsafe(32)
         if self._state_repository is not None:

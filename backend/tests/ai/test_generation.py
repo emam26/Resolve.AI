@@ -6,6 +6,8 @@ from backend.app.ai.answer import answer_from_published_policy
 from backend.app.ai.generation import (
     AuthorizedPolicyEvidence,
     InvalidGeneratedAnswer,
+    authorized_evidence,
+    build_policy_answer_prompt,
     validate_generated_answer,
 )
 from backend.app.rag.models import PolicyEvidence, PolicyRecord
@@ -23,6 +25,45 @@ DELIVERY_EVIDENCE = PolicyEvidence(
         "updated estimate."
     ),
 )
+
+
+def test_bounded_prompt_retains_useful_answer_text_when_budget_allows() -> None:
+    answer_text = "Customers may contact support for an updated estimate."
+    prompt = build_policy_answer_prompt(
+        "My shipment is delayed; what should I do?",
+        authorized_evidence([DELIVERY_EVIDENCE], [answer_text]),
+    )
+
+    assert prompt.evidence[0].answer_text == answer_text
+    assert prompt.context_metadata.evidence_count == 1
+
+
+def test_bounded_prompt_allocates_a_useful_answer_excerpt_when_truncated() -> None:
+    answer_text = "Customers may contact support for an updated estimate. " * 8
+    prompt = build_policy_answer_prompt(
+        "My shipment is delayed; what should I do?",
+        authorized_evidence([DELIVERY_EVIDENCE], [answer_text]),
+        context_budget_chars=192,
+        query_budget_chars=64,
+    )
+
+    assert prompt.context_metadata.truncated is True
+    assert 1 < len(prompt.evidence[0].answer_text) < len(answer_text)
+
+
+def test_prompt_budget_reallocates_unused_policy_space_to_answer_text() -> None:
+    policy_text = "policy evidence " * 62
+    answer_text = "answer context " * 67
+    evidence = DELIVERY_EVIDENCE.model_copy(update={"text": policy_text})
+    prompt = build_policy_answer_prompt(
+        "query text",
+        authorized_evidence([evidence], [answer_text]),
+        context_budget_chars=3000,
+    )
+
+    assert prompt.context_metadata.truncated is False
+    assert prompt.evidence[0].evidence.text == policy_text
+    assert prompt.evidence[0].answer_text == answer_text
 
 
 class FakeAnswerProvider:
@@ -124,7 +165,8 @@ def test_bounded_provider_context_preserves_full_server_side_citation_validation
 
     assert response.grounded is True
     assert response.generation_mode == "model"
-    assert provider.calls[0].context_metadata.truncated is True
+    assert provider.calls[0].context_metadata.truncated is False
+    assert provider.calls[0].evidence[0].answer_text == answer_text
     assert provider.calls[0].evidence[0].citation_id == "evidence-1"
     assert response.citation_ids == ["evidence-1"]
 

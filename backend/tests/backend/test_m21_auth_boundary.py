@@ -23,6 +23,7 @@ from backend.app.services.auth import (
     AuthSessionStore,
     client_ip,
     hash_password,
+    load_provisioned_accounts,
 )
 
 
@@ -88,6 +89,28 @@ def test_production_login_uses_opaque_cookie_and_csrf_protection() -> None:
     allowed = client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": csrf})
     assert allowed.status_code == 204
     assert client.get("/api/v1/me").status_code == 401
+
+
+def test_unknown_username_still_verifies_password_without_authenticating(monkeypatch) -> None:
+    settings = _settings()
+    accounts = load_provisioned_accounts(
+        settings.production_auth_users_json.get_secret_value()
+    )
+    store = AuthSessionStore(accounts, secret_key="s" * 32, ttl_seconds=60)
+    verified: list[tuple[str, str]] = []
+
+    def always_match(password: str, encoded: str) -> bool:
+        verified.append((password, encoded))
+        return True
+
+    monkeypatch.setattr("backend.app.services.auth._verify_password", always_match)
+
+    assert store.login("unknown-user", "candidate-password") is None
+    assert store.login("alice", "candidate-password") is not None
+    assert [password for password, _ in verified] == [
+        "candidate-password",
+        "candidate-password",
+    ]
 
 
 def test_knowledge_validation_uses_verified_cookie_or_bearer_identity() -> None:

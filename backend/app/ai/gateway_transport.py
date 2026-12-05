@@ -32,20 +32,22 @@ async def post_with_deadline(
     Cancellation stops the local HTTP task. It does not prove that the
     provider stopped generating or that no tokens were consumed.
     """
+    async def is_disconnected() -> bool:
+        try:
+            return await check()
+        except Exception:
+            # An unavailable request channel is not permission to keep
+            # spending the customer's finite upstream request budget.
+            return True
+
     async def disconnected() -> None:
         while True:
-            try:
-                gone = await check()
-            except Exception:
-                # An unavailable request channel is not permission to keep
-                # spending the customer's finite upstream request budget.
-                gone = True
-            if gone:
+            if await is_disconnected():
                 return
             await asyncio.sleep(0.05)
 
     async with asyncio.timeout(timeout_seconds):
-        if await check():
+        if await is_disconnected():
             raise GatewayClientDisconnected("customer disconnected before dispatch")
         upstream = asyncio.create_task(
             client.post(url, headers=dict(headers), json=dict(payload), timeout=timeout_seconds)

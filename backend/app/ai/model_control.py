@@ -9,7 +9,9 @@ independently measured qualification result admits it.
 from __future__ import annotations
 
 import json
+import hashlib
 import math
+import secrets
 import threading
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -20,6 +22,7 @@ from typing import Any, Callable, Literal, Mapping, Sequence
 import httpx
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     Integer,
@@ -28,6 +31,7 @@ from sqlalchemy import (
     UniqueConstraint,
     select,
     text,
+    update,
 )
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Mapped, mapped_column, sessionmaker
@@ -549,6 +553,42 @@ class QuotaReservationRow(Base):
     state: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class EvaluationAuthorizationRow(Base):
+    """Single-use local approval bound to exact synthetic-evaluation limits."""
+
+    __tablename__ = "ai_evaluation_authorizations"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('ISSUED', 'CONSUMED', 'REVOKED', 'EXPIRED')",
+            name="ck_ai_evaluation_authorization_state",
+        ),
+        CheckConstraint(
+            "request_limit BETWEEN 1 AND 48",
+            name="ck_ai_evaluation_authorization_request_limit",
+        ),
+        CheckConstraint(
+            "token_limit BETWEEN 1 AND 50000",
+            name="ck_ai_evaluation_authorization_token_limit",
+        ),
+        CheckConstraint(
+            "max_output_tokens BETWEEN 1 AND 256",
+            name="ck_ai_evaluation_authorization_output_limit",
+        ),
+        UniqueConstraint("experiment_scope_key", name="uq_ai_evaluation_authorization_experiment"),
+    )
+
+    authorization_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    experiment_scope_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    candidate_model_keys_json: Mapped[str] = mapped_column(Text, nullable=False)
+    request_limit: Mapped[int] = mapped_column(Integer, nullable=False)
+    token_limit: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_output_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 @dataclass(frozen=True)
@@ -1119,6 +1159,173 @@ class QuotaLedger:
             raise ValueError("experiment_id must contain only letters, numbers, '.', '_' or '-'")
         return f"experiment:{normalized}"
 
+    @staticmethod
+    def _evaluation_model_keys(candidate_model_keys: Sequence[str]) -> tuple[str, ...]:
+        keys = tuple(candidate_model_keys)
+        if not keys or len(keys) > 4 or len(set(keys)) != len(keys):
+            raise ValueError("evaluation requires one to four unique model keys")
+        provider_counts: dict[str, int] = {}
+        for key in keys:
+            if not isinstance(key, str) or ":" not in key:
+                raise ValueError("evaluation model keys must use provider:model form")
+            provider, model_id = key.split(":", 1)
+            if provider not in {"groq", "gemini"} or not model_id.strip():
+                raise ValueError("evaluation model keys must be Groq/Gemini candidates")
+            provider_counts[provider] = provider_counts.get(provider, 0) + 1
+        if any(count > 2 for count in provider_counts.values()):
+            raise ValueError("evaluation allows at most two models per provider")
+        return tuple(sorted(keys))
+
+    @staticmethod
+    def _evaluation_authorization_hash(authorization_id: str) -> str:
+        if not isinstance(authorization_id, str) or not authorization_id or len(authorization_id) > 64:
+            raise QuotaUnavailable("one-time evaluation authorization is missing")
+        try:
+            return hashlib.sha256(authorization_id.encode("ascii")).hexdigest()
+        except UnicodeEncodeError as error:
+            raise QuotaUnavailable("one-time evaluation authorization is invalid") from error
+
+    def issue_evaluation_authorization(
+        self,
+        experiment_id: str,
+        *,
+        candidate_model_keys: Sequence[str],
+        request_limit: int,
+        token_limit: int,
+        max_output_tokens: int,
+        expires_at: datetime,
+        now: datetime | None = None,
+    ) -> str:
+        """Persist one operator-issued grant for one exact synthetic tranche.
+
+        The opaque ID is returned once to the trusted local harness. A grant is
+        bound to its model allowlist and all token/request ceilings, expires
+        within 24 hours, and cannot be reissued for the same experiment ID.
+        There is intentionally no HTTP endpoint for this control operation.
+        """
+
+        if (
+            not 1 <= request_limit <= 48
+            or not 1 <= token_limit <= 50_000
+            or not 1 <= max_output_tokens <= 256
+        ):
+            raise ValueError("evaluation authorization exceeds the bounded tranche")
+        model_keys = self._evaluation_model_keys(candidate_model_keys)
+        scope_key = self.experiment_scope_key(experiment_id)
+        current = _utc(now or datetime.now(timezone.utc))
+        expiry = _utc(expires_at)
+        if expiry <= current or expiry > current + timedelta(hours=24):
+            raise ValueError("evaluation authorization expiry must be within the next 24 hours")
+        authorization_id = secrets.token_urlsafe(32)
+        authorization_hash = hashlib.sha256(authorization_id.encode("ascii")).hexdigest()
+        try:
+            with self._session_factory.begin() as session:
+                session.add(EvaluationAuthorizationRow(
+                    authorization_hash=authorization_hash,
+                    experiment_scope_key=scope_key,
+                    candidate_model_keys_json=json.dumps(model_keys, separators=(",", ":")),
+                    request_limit=request_limit,
+                    token_limit=token_limit,
+                    max_output_tokens=max_output_tokens,
+                    state="ISSUED",
+                    issued_at=current,
+                    expires_at=expiry,
+                ))
+                session.flush()
+        except SQLAlchemyError as error:
+            raise QuotaUnavailable(
+                "evaluation authorization could not be issued; experiment IDs are single-use"
+            ) from error
+        return authorization_id
+
+    def consume_evaluation_authorization(
+        self,
+        authorization_id: str,
+        experiment_id: str,
+        *,
+        candidate_model_keys: Sequence[str],
+        request_limit: int,
+        token_limit: int,
+        max_output_tokens: int,
+        now: datetime | None = None,
+        scope_configs: Sequence[QuotaScopeConfig] = (),
+    ) -> str:
+        """Atomically consume an exact, unexpired approval once across workers."""
+
+        authorization_hash = self._evaluation_authorization_hash(authorization_id)
+        model_keys = self._evaluation_model_keys(candidate_model_keys)
+        scope_key = self.experiment_scope_key(experiment_id)
+        expired = False
+        with self._lock, self._session_factory.begin() as session:
+            _lock_quota_transaction(session)
+            grant = session.execute(
+                select(EvaluationAuthorizationRow)
+                .where(EvaluationAuthorizationRow.authorization_hash == authorization_hash)
+                .with_for_update()
+            ).scalar_one_or_none()
+            current = _utc(now or datetime.now(timezone.utc))
+            if grant is None or grant.state != "ISSUED":
+                raise QuotaUnavailable("evaluation authorization is unknown or already used")
+            if _utc(grant.expires_at) <= current:
+                session.execute(
+                    update(EvaluationAuthorizationRow)
+                    .where(
+                        EvaluationAuthorizationRow.authorization_hash == authorization_hash,
+                        EvaluationAuthorizationRow.state == "ISSUED",
+                    )
+                    .values(state="EXPIRED")
+                )
+                expired = True
+            else:
+                try:
+                    stored_keys = tuple(json.loads(grant.candidate_model_keys_json))
+                except (TypeError, ValueError):
+                    stored_keys = ()
+                if (
+                    grant.experiment_scope_key != scope_key
+                    or stored_keys != model_keys
+                    or grant.request_limit != request_limit
+                    or grant.token_limit != token_limit
+                    or grant.max_output_tokens != max_output_tokens
+                ):
+                    raise QuotaUnavailable("evaluation configuration differs from its authorization")
+                self._ensure_scopes(session, scope_configs)
+                # Scope row locks can themselves outlive the grant. Recheck at
+                # the consumption point so any newly inserted scopes roll back.
+                current = _utc(now or datetime.now(timezone.utc))
+                if _utc(grant.expires_at) <= current:
+                    raise QuotaUnavailable("evaluation authorization has expired")
+                consumed = session.execute(
+                    update(EvaluationAuthorizationRow)
+                    .where(
+                        EvaluationAuthorizationRow.authorization_hash == authorization_hash,
+                        EvaluationAuthorizationRow.state == "ISSUED",
+                        EvaluationAuthorizationRow.expires_at > current,
+                    )
+                    .values(state="CONSUMED", consumed_at=current)
+                    .execution_options(synchronize_session=False)
+                )
+                if consumed.rowcount != 1:
+                    raise QuotaUnavailable("evaluation authorization was consumed concurrently")
+        if expired:
+            raise QuotaUnavailable("evaluation authorization has expired")
+        return scope_key
+
+    def revoke_evaluation_authorization(self, authorization_id: str) -> bool:
+        """Revoke an unused grant; a consumed authorization is immutable."""
+
+        authorization_hash = self._evaluation_authorization_hash(authorization_id)
+        with self._session_factory.begin() as session:
+            result = session.execute(
+                update(EvaluationAuthorizationRow)
+                .where(
+                    EvaluationAuthorizationRow.authorization_hash == authorization_hash,
+                    EvaluationAuthorizationRow.state == "ISSUED",
+                )
+                .values(state="REVOKED")
+            )
+        return result.rowcount == 1
+
     def configure_experiment(
         self,
         experiment_id: str,
@@ -1184,6 +1391,11 @@ class QuotaLedger:
         converge on the same durable rows.
         """
 
+        with self._lock, self._session_factory.begin() as session:
+            _lock_quota_transaction(session)
+            self._ensure_scopes(session, configs)
+
+    def _ensure_scopes(self, session, configs: Sequence[QuotaScopeConfig]) -> None:
         if not configs:
             return
         keys = [config.scope_key for config in configs]
@@ -1198,57 +1410,10 @@ class QuotaLedger:
             ) <= 0:
                 raise ValueError("verified quota limits must be positive")
 
-        with self._lock, self._session_factory.begin() as session:
-            _lock_quota_transaction(session)
-            for config in configs:
-                row = session.get(QuotaWindowRow, config.scope_key, with_for_update=True)
-                if row is not None:
-                    if (
-                        row.provider != config.provider
-                        or row.request_limit != config.request_limit
-                        or row.token_limit != config.token_limit
-                        or row.concurrency_limit != config.concurrency_limit
-                        or row.window_seconds != config.window_seconds
-                    ):
-                        raise QuotaUnavailable(
-                            f"durable quota configuration differs for {config.scope_key}"
-                        )
-                    continue
-
-                values = {
-                    "scope_key": config.scope_key,
-                    "provider": config.provider,
-                    "request_limit": config.request_limit,
-                    "token_limit": config.token_limit,
-                    "concurrency_limit": config.concurrency_limit,
-                    "window_seconds": config.window_seconds,
-                    "requests_used": 0,
-                    "tokens_used": 0,
-                    "in_flight": 0,
-                    "reset_at": _utc(config.reset_at),
-                    "updated_at": datetime.now(timezone.utc),
-                }
-                dialect = session.bind.dialect.name
-                if dialect == "postgresql":
-                    from sqlalchemy.dialects.postgresql import insert as dialect_insert
-
-                    statement = dialect_insert(QuotaWindowRow).values(**values).on_conflict_do_nothing(
-                        index_elements=["scope_key"]
-                    )
-                elif dialect == "sqlite":
-                    from sqlalchemy.dialects.sqlite import insert as dialect_insert
-
-                    statement = dialect_insert(QuotaWindowRow).values(**values).on_conflict_do_nothing(
-                        index_elements=["scope_key"]
-                    )
-                else:
-                    session.add(QuotaWindowRow(**values))
-                    continue
-                session.execute(statement)
-
-            for config in configs:
-                row = session.get(QuotaWindowRow, config.scope_key, with_for_update=True)
-                if row is None or (
+        for config in configs:
+            row = session.get(QuotaWindowRow, config.scope_key, with_for_update=True)
+            if row is not None:
+                if (
                     row.provider != config.provider
                     or row.request_limit != config.request_limit
                     or row.token_limit != config.token_limit
@@ -1258,6 +1423,51 @@ class QuotaLedger:
                     raise QuotaUnavailable(
                         f"durable quota configuration differs for {config.scope_key}"
                     )
+                continue
+
+            values = {
+                "scope_key": config.scope_key,
+                "provider": config.provider,
+                "request_limit": config.request_limit,
+                "token_limit": config.token_limit,
+                "concurrency_limit": config.concurrency_limit,
+                "window_seconds": config.window_seconds,
+                "requests_used": 0,
+                "tokens_used": 0,
+                "in_flight": 0,
+                "reset_at": _utc(config.reset_at),
+                "updated_at": datetime.now(timezone.utc),
+            }
+            dialect = session.bind.dialect.name
+            if dialect == "postgresql":
+                from sqlalchemy.dialects.postgresql import insert as dialect_insert
+
+                statement = dialect_insert(QuotaWindowRow).values(**values).on_conflict_do_nothing(
+                    index_elements=["scope_key"]
+                )
+            elif dialect == "sqlite":
+                from sqlalchemy.dialects.sqlite import insert as dialect_insert
+
+                statement = dialect_insert(QuotaWindowRow).values(**values).on_conflict_do_nothing(
+                    index_elements=["scope_key"]
+                )
+            else:
+                session.add(QuotaWindowRow(**values))
+                continue
+            session.execute(statement)
+
+        for config in configs:
+            row = session.get(QuotaWindowRow, config.scope_key, with_for_update=True)
+            if row is None or (
+                row.provider != config.provider
+                or row.request_limit != config.request_limit
+                or row.token_limit != config.token_limit
+                or row.concurrency_limit != config.concurrency_limit
+                or row.window_seconds != config.window_seconds
+            ):
+                raise QuotaUnavailable(
+                    f"durable quota configuration differs for {config.scope_key}"
+                )
 
     def snapshot(self, scope_key: str, now: datetime | None = None) -> QuotaSnapshot:
         current = _utc(now or datetime.now(timezone.utc))
@@ -1268,7 +1478,7 @@ class QuotaLedger:
             if scope_key.startswith("rolling:account:"):
                 return self._rolling_usage(session, row, current)
             reset_at = _utc(row.reset_at)
-            if reset_at <= current and not row.in_flight:
+            if not scope_key.startswith("experiment:") and reset_at <= current and not row.in_flight:
                 return QuotaSnapshot(scope_key, row.request_limit, row.token_limit, row.concurrency_limit, 0, 0, row.in_flight, reset_at)
             return QuotaSnapshot(
                 scope_key,
@@ -1299,18 +1509,19 @@ class QuotaLedger:
         reservation_id = f"quota_{uuid.uuid4().hex}"
         with self._lock, self._session_factory.begin() as session:
             _lock_quota_transaction(session)
+            windows = _quota_windows_for_update(session, normalized_scopes)
+            if len(windows) != len(normalized_scopes):
+                raise QuotaUnavailable("verified quota is not configured")
             rows: list[QuotaWindowRow] = []
             for scope_key in sorted(normalized_scopes):
-                row = session.get(QuotaWindowRow, scope_key, with_for_update=True)
-                if row is None:
-                    raise QuotaUnavailable("verified quota is not configured")
+                row = windows[scope_key]
                 if scope_key.startswith("rolling:account:"):
                     snapshot = self._rolling_usage(session, row, current)
                     row.requests_used = snapshot.requests_used
                     row.tokens_used = snapshot.tokens_used
                     row.in_flight = snapshot.in_flight
                     row.reset_at = snapshot.reset_at
-                elif _utc(row.reset_at) <= current:
+                elif not scope_key.startswith("experiment:") and _utc(row.reset_at) <= current:
                     if row.in_flight:
                         raise QuotaExceeded("previous quota window still has in-flight requests")
                     row.requests_used = 0
@@ -1361,12 +1572,11 @@ class QuotaLedger:
             # Reserve, completion, release and reconciliation all acquire
             # quota-window locks before reservation-row locks.  A stable lock
             # order prevents PostgreSQL deadlocks under concurrent workers.
-            windows: dict[str, QuotaWindowRow] = {}
-            for scope_key in sorted({row.scope_key for row in reservation_rows}):
-                window = session.get(QuotaWindowRow, scope_key, with_for_update=True)
-                if window is None:
-                    raise QuotaUnavailable("quota window disappeared")
-                windows[scope_key] = window
+            windows = _quota_windows_for_update(
+                session, {row.scope_key for row in reservation_rows}
+            )
+            if len(windows) != len({row.scope_key for row in reservation_rows}):
+                raise QuotaUnavailable("quota window disappeared")
             if reservation_rows[0].reservation_group == reservation.reservation_id:
                 reservation_rows = session.scalars(
                     select(QuotaReservationRow)
@@ -1405,12 +1615,10 @@ class QuotaLedger:
                 reservation_rows = [legacy_row] if legacy_row is not None else []
             if not reservation_rows:
                 return
-            windows: dict[str, QuotaWindowRow] = {}
-            for scope_key in sorted({row.scope_key for row in reservation_rows}):
-                window = session.get(QuotaWindowRow, scope_key, with_for_update=True)
-                if window is None:
-                    return
-                windows[scope_key] = window
+            scope_keys = {row.scope_key for row in reservation_rows}
+            windows = _quota_windows_for_update(session, scope_keys)
+            if len(windows) != len(scope_keys):
+                return
             if reservation_rows[0].reservation_group == reservation.reservation_id:
                 reservation_rows = session.scalars(
                     select(QuotaReservationRow)
@@ -1805,6 +2013,21 @@ def _utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def _quota_windows_for_update(session, scope_keys: Sequence[str]) -> dict[str, QuotaWindowRow]:
+    """Lock a quota-window set in deterministic order with one DB round trip."""
+
+    ordered_keys = tuple(sorted(set(scope_keys)))
+    if not ordered_keys:
+        return {}
+    rows = session.scalars(
+        select(QuotaWindowRow)
+        .where(QuotaWindowRow.scope_key.in_(ordered_keys))
+        .order_by(QuotaWindowRow.scope_key)
+        .with_for_update()
+    ).all()
+    return {row.scope_key: row for row in rows}
+
+
 def _lock_quota_transaction(session) -> None:
     """Serialize the short quota-control transactions on PostgreSQL.
 
@@ -1824,6 +2047,7 @@ def _lock_quota_transaction(session) -> None:
 __all__ = [
     "AdaptiveModelRouter",
     "DiscoveryUnavailable",
+    "EvaluationAuthorizationRow",
     "ModelControlError",
     "ModelDescriptor",
     "ModelDiscoveryService",

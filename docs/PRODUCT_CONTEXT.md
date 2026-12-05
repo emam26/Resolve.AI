@@ -21,7 +21,7 @@ AI is a system actor; not a customer/staff role.
 - **Engineering:** pytest/HTTPX, focused frontend checks, Git, Docker Compose and GitHub Actions when needed. No premature microservices, Redis, Celery, Kubernetes, CrewAI, separate vector DB, arbitrary agent architectures or payment-write API.
 
 ## Visual contract
-Preserve approved B2B SaaS palette: dark navy sidebar `#102b39`, teal action `#128476`, pale page canvas `#f5f8f7`, white panels/cards. Three-pane support inbox on desktop, evidence drawer on mobile, separate embedded widget. Existing prototype in `references/` is the authoritative visual specification, not working production source.
+Use the owner-approved Slate & Indigo theme and selected ResolveAI mark; docs/design/brand-guidelines.md is the canonical visual reference. Older navy/teal prototypes in references/ are historical inspiration only and must not be restored as the current palette. Preserve the three-pane support inbox on desktop, evidence drawer on mobile, and separate embedded widget.
 
 ## Security and important distinctions
 - Explicitly labeled demo authentication is acceptable only for synthetic records. Protect other customers' orders; authorization comes from server identity, not client-supplied role/order ID.

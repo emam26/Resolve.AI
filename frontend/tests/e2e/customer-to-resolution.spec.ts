@@ -62,7 +62,7 @@ test("customer-to-resolution workflow preserves human and refund boundaries", as
   await expect(refundCard.getByRole("status")).toBeFocused();
 
   await page.getByRole("navigation", {name:"Application surfaces"}).getByRole("button", {name:/^Conversations/}).click();
-  await staff.getByRole("button", { name: "Resolve" }).click();
+  await staff.getByRole("button", { name: "Resolve", exact: true }).click();
   await expect(staff.getByText("Conversation resolved", { exact: true })).toBeVisible();
   await expect(staff.locator("#staff-message")).toHaveCount(0);
 });

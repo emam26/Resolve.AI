@@ -8,17 +8,20 @@ from __future__ import annotations
 
 import os
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 from threading import Barrier
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, insert
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import sessionmaker
 
 from backend.app.api import create_app
 from backend.app.db import ConversationRepository, RefundRepository
 from backend.app.db.conversations import ConversationRow, MessageRow
+from backend.app.db.operations import KnowledgeGapRow
 
 
 @pytest.fixture()
@@ -93,6 +96,124 @@ def test_postgres_internal_notes_persist_and_remain_staff_only(postgres_url: str
     assert second.get(path, headers=_headers(second_customer)).status_code == 403
     assert "Synthetic staff-only note" not in second.get(
         f"/api/v1/conversations/{conversation_id}", headers=_headers(second_customer)).text
+
+
+def test_postgres_knowledge_gap_pagination_restart_and_authorization(postgres_url: str) -> None:
+    first = TestClient(create_app(database_url=postgres_url))
+    support = _headers(_login(first, "support_001"))
+    customer = _headers(_login(first, "customer_001"))
+    approver = _headers(_login(first, "refund_approver_001"))
+    suffix = uuid4().hex
+    conversation_id = f"pg_pages_{suffix}"
+    # Sort this fixture ahead of ordinary test data while preserving a tie for
+    # all rows, so the gap-ID tiebreaker is exercised on PostgreSQL.
+    created_at = datetime.now(timezone.utc).replace(year=9999)
+    gap_ids = [f"pg_gap_{suffix}_{index:03}" for index in range(101)]
+    engine = first.app.state.service._operations_repository._engine
+    with sessionmaker(engine).begin() as session:
+        session.add(ConversationRow(
+            conversation_id=conversation_id, owner_customer_id="customer_001",
+            channel="widget", state="HANDOFF_QUEUED", order_id=None,
+            assigned_staff_id=None, created_at=created_at,
+        ))
+        session.flush()
+        for index in range(101):
+            session.add(MessageRow(
+                message_id=f"pg_msg_{suffix}_{index:03}", conversation_id=conversation_id,
+                sequence_number=index + 1, author_type="customer",
+                content=f"Synthetic question {index}", created_at=created_at,
+            ))
+        session.flush()
+        for index, gap_id in enumerate(gap_ids):
+            session.add(KnowledgeGapRow(
+                gap_id=gap_id, conversation_id=conversation_id,
+                message_id=f"pg_msg_{suffix}_{index:03}",
+                reason_code="insufficient_published_policy", status="OPEN", revision=1,
+                created_at=created_at, updated_at=created_at,
+            ))
+
+    path = "/api/v1/knowledge/gaps"
+    assert first.get(path).status_code == 401
+    assert first.get(path, headers=customer).status_code == 403
+    assert first.get(path, headers=approver).status_code == 403
+    page_one = first.get(path, headers=support, params={"limit": 50})
+    assert page_one.status_code == 200
+    page_one = page_one.json()
+    assert [gap["gap_id"] for gap in page_one["gaps"]] == gap_ids[::-1][:50]
+    cursor = page_one["next_cursor"]
+    assert cursor == gap_ids[51]
+    update_path = f"{path}/{cursor}"
+    payload = {"expected_revision": 1, "status": "REVIEWING"}
+    assert first.patch(update_path, headers=customer, json=payload).status_code == 403
+    changed = first.patch(update_path, headers=support, json=payload)
+    assert changed.status_code == 200 and changed.json()["revision"] == 2
+
+    restarted = TestClient(create_app(database_url=postgres_url))
+    restarted_support = _headers(_login(restarted, "support_001"))
+    restarted_customer = _headers(_login(restarted, "customer_001"))
+    stale = restarted.patch(update_path, headers=restarted_support, json={
+        "expected_revision": 1, "status": "RESOLVED",
+    })
+    assert stale.status_code == 409
+    reviewed = restarted.get(path, headers=restarted_support, params={"status": "REVIEWING"})
+    assert reviewed.status_code == 200
+    assert any(gap["gap_id"] == cursor and gap["revision"] == 2 for gap in reviewed.json()["gaps"])
+    page_two = restarted.get(path, headers=restarted_support, params={"limit": 50, "before": cursor})
+    assert page_two.status_code == 200
+    page_two = page_two.json()
+    page_three = restarted.get(path, headers=restarted_support, params={
+        "limit": 50, "before": page_two["next_cursor"],
+    })
+    assert page_three.status_code == 200
+    page_three = page_three.json()
+    ids = [gap["gap_id"] for page in (page_one, page_two, page_three) for gap in page["gaps"]]
+    assert ids[:101] == gap_ids[::-1]
+    assert len(ids) == len(set(ids))
+    assert restarted.get(path, headers=restarted_support, params={"before": "missing"}).status_code == 422
+    assert restarted.get(path, headers=restarted_customer, params={"before": cursor}).status_code == 403
+
+
+def test_postgres_activity_history_persists_and_is_admin_only(postgres_url: str) -> None:
+    first = TestClient(create_app(database_url=postgres_url))
+    customer = _login(first, "customer_001")
+    support = _login(first, "support_001")
+    conversation_id = _conversation(first, customer)
+    message_sentinel = "Activity privacy sentinel: private customer message."
+    created_message = first.post(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        headers=_headers(customer),
+        json={"content": message_sentinel},
+    )
+    assert created_message.status_code == 201
+    assert first.post(
+        f"/api/v1/conversations/{conversation_id}/handoff",
+        headers=_headers(customer),
+    ).status_code == 200
+    assert first.post(
+        f"/api/v1/support/conversations/{conversation_id}/claim",
+        headers=_headers(support),
+    ).status_code == 200
+
+    restarted = TestClient(create_app(database_url=postgres_url))
+    customer_after_restart = _login(restarted, "customer_001")
+    support_after_restart = _login(restarted, "support_001")
+    admin = _login(restarted, "merchant_admin_001")
+    path = "/api/v1/workspace/activity?limit=100"
+    assert restarted.get(path).status_code == 401
+    assert restarted.get(path, headers=_headers(customer_after_restart)).status_code == 403
+    assert restarted.get(path, headers=_headers(support_after_restart)).status_code == 403
+
+    response = restarted.get(path, headers=_headers(admin))
+    assert response.status_code == 200
+    matching = [
+        event for event in response.json()["events"]
+        if event["conversation_id"] == conversation_id
+    ]
+    assert {event["action"] for event in matching} >= {
+        "human_handoff_requested", "conversation_claimed",
+    }
+    assert all("content" not in event and "note" not in event for event in matching)
+    assert message_sentinel not in response.text
 
 
 def test_postgres_customer_append_is_rejected_when_resolution_wins(

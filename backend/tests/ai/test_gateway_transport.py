@@ -69,3 +69,24 @@ def test_successful_async_request_cleans_up_disconnect_watcher():
             assert result.json() == {"ok": True}
 
     asyncio.run(scenario())
+
+
+def test_pre_dispatch_check_failure_is_treated_as_disconnect():
+    async def scenario():
+        calls = []
+
+        async def handler(request):
+            calls.append(request)
+            return httpx.Response(200, request=request)
+
+        async def unavailable_check():
+            raise RuntimeError("request channel unavailable")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with pytest.raises(GatewayClientDisconnected):
+                await post_with_deadline(
+                    client, "https://synthetic.invalid", {}, {}, 1, unavailable_check
+                )
+        assert calls == []
+
+    asyncio.run(scenario())

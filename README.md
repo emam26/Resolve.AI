@@ -284,7 +284,7 @@ Before a hosted rollout:
    [`.env.example`](.env.example); never copy private values into this repo.
 3. Run `python -m alembic -c backend/alembic.ini upgrade head` from a trusted
    release environment against the intended Neon URL, then verify
-   `20261124_10` with `alembic current`.
+   `20261204_13` with `alembic current`.
 4. Verify `/healthz` for process liveness and `/readyz` for dependency
    readiness before admitting traffic. Readiness must remain fail-closed when
    the database, commerce source, or schema is unavailable.

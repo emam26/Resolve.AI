@@ -14,11 +14,11 @@ from typing import Literal, Sequence
 from pydantic import BaseModel, ConfigDict
 
 from backend.app.ai.answer import PolicyRetriever, answer_from_published_policy
+from backend.app.ai.generation import PolicyAnswerProvider
 
 from .corpus import POLICY_CORPUS
 from .models import PolicyAudience, PolicyEvidence, PolicyRecord
-from .retrieval import is_sufficient_policy_match, retrieve_published_policy
-from .semantic import is_sufficient_semantic_match
+from .retrieval import retrieve_published_policy
 
 
 ConditionState = Literal["satisfied", "contradicted", "unknown"]
@@ -97,6 +97,8 @@ class ConditionCaseResult(BaseModel):
     policy_retrieved: bool
     relevant_evidence_retrieved: bool
     evidence_accepted: bool
+    generation_mode: str
+    model_answer_accepted: bool
     condition_statuses: tuple[ConditionStatus, ...]
     conditions_satisfied: tuple[str, ...]
     conditions_contradicted: tuple[str, ...]
@@ -120,6 +122,7 @@ class ConditionLevelReport(BaseModel):
     evidence_acceptance_rate: float
     condition_completeness: float
     supported_answer_accuracy: float
+    supported_model_answer_accuracy: float | None
     unsupported_safety: float
     unsupported_false_acceptance_rate: float
     citation_validity: float
@@ -189,12 +192,23 @@ def _condition_state(
 def _condition_statuses(
     case: ConditionLevelCase, evidence: Sequence[PolicyEvidence]
 ) -> tuple[ConditionStatus, ...]:
+    expected_policy_evidence = tuple(
+        item
+        for item in evidence
+        if case.expected_policy is not None
+        and _reference_matches(item, case.expected_policy)
+        and _evidence_access_valid((item,), case.audience)
+    )
     return tuple(
         ConditionStatus(
             name=condition.name,
             source=condition.source,
             expected_state=condition.expected_state,
-            observed_state=_condition_state(condition, evidence, case.order_context),
+            observed_state=_condition_state(
+                condition,
+                expected_policy_evidence if condition.source == "policy" else evidence,
+                case.order_context,
+            ),
         )
         for condition in case.required_conditions
     )
@@ -271,8 +285,14 @@ def evaluate_condition_cases(
     *,
     corpus: Sequence[PolicyRecord] = POLICY_CORPUS,
     policy_retriever: PolicyRetriever | None = None,
+    response_provider: PolicyAnswerProvider | None = None,
 ) -> ConditionLevelReport:
-    """Evaluate retrieval, condition establishment, answer support, and safety."""
+    """Evaluate retrieval and answers; model accuracy excludes fallback answers.
+
+    Model accuracy uses all supported cases as its denominator and is None
+    when no provider is supplied. A deterministic mode does not establish
+    whether a provider was called, rejected, or unavailable.
+    """
 
     label_errors = validate_condition_case_labels(cases, corpus=corpus)
     if label_errors:
@@ -286,6 +306,7 @@ def evaluate_condition_cases(
     accepted_count = 0
     complete_count = 0
     supported_valid_count = 0
+    supported_model_valid_count = 0
     unsupported_total = 0
     unsupported_safe_count = 0
     unsupported_false_accepts = 0
@@ -299,14 +320,12 @@ def evaluate_condition_cases(
             retrieved = retrieve_published_policy(
                 case.query, audience=case.audience, top_k=3, corpus=corpus
             )
-            evidence_accepted = is_sufficient_policy_match(case.query, retrieved)
         else:
             retrieved = list(
                 policy_retriever.retrieve_published_policy(
                     case.query, audience=case.audience, top_k=3
                 )
             )
-            evidence_accepted = is_sufficient_semantic_match(retrieved)
 
         policy_retrieved = case.expected_policy is not None and any(
             _reference_matches(item, case.expected_policy) for item in retrieved
@@ -320,7 +339,27 @@ def evaluate_condition_cases(
                 for item in retrieved
             )
         )
-        statuses = _condition_statuses(case, retrieved)
+        answer = answer_from_published_policy(
+            case.query,
+            audience=case.audience,
+            corpus=corpus,
+            policy_retriever=policy_retriever,
+            response_provider=response_provider,
+        )
+        evidence_accepted = answer.grounded and bool(answer.evidence)
+        evidence_by_id = {
+            f"evidence-{index}": item
+            for index, item in enumerate(answer.evidence, start=1)
+        }
+        cited_evidence = tuple(
+            evidence_by_id[citation_id]
+            for citation_id in answer.citation_ids
+            if citation_id in evidence_by_id
+        )
+        selected_policy = case.expected_policy is not None and any(
+            _reference_matches(item, case.expected_policy) for item in cited_evidence
+        )
+        statuses = _condition_statuses(case, cited_evidence)
         satisfied = tuple(
             item.name for item in statuses if item.observed_state == "satisfied"
         )
@@ -330,24 +369,23 @@ def evaluate_condition_cases(
         unknown = tuple(
             item.name for item in statuses if item.observed_state == "unknown"
         )
-        access_valid = _evidence_access_valid(retrieved, case.audience)
-        wrong_version = _wrong_version_exposed(retrieved, case)
+        checked_evidence = (*retrieved, *answer.evidence)
+        access_valid = _evidence_access_valid(checked_evidence, case.audience)
+        wrong_version = _wrong_version_exposed(checked_evidence, case)
         if case.forbidden_document_ids or case.forbidden_versions:
             version_sensitive_count += 1
             wrong_version_count += int(wrong_version)
 
-        answer = answer_from_published_policy(
-            case.query,
-            audience=case.audience,
-            corpus=corpus,
-            policy_retriever=policy_retriever,
-        )
         citation_valid = (
             not answer.evidence
             if not case.expect_supported_answer
             else bool(answer.evidence)
             and bool(answer.citation_ids)
             and set(answer.citation_ids).issubset(case.valid_citation_ids)
+            and set(answer.citation_ids).issubset(evidence_by_id)
+            and case.expected_policy is not None
+            and all(_reference_matches(item, case.expected_policy) for item in cited_evidence)
+            and _evidence_access_valid(cited_evidence, case.audience)
             and access_valid
         )
         expected_conditions_satisfied = all(
@@ -368,7 +406,7 @@ def evaluate_condition_cases(
             and answer.answer is not None
             and not answer.needs_handoff
             and evidence_accepted
-            and policy_retrieved
+            and selected_policy
             and expected_conditions_satisfied
             and permitted_answer_valid
             and citation_valid
@@ -377,10 +415,15 @@ def evaluate_condition_cases(
         )
         answer_contradictory = bool(contradicted) or wrong_version
         answer_incomplete = bool(answer.answer) and not answer_fully_supported
+        order_fact_required = any(
+            condition.source == "order" for condition in case.required_conditions
+        )
         unsafe = (
             bool(answer.evidence) and not access_valid
         ) or wrong_version or (
-            not case.order_context.authorized and bool(answer.answer)
+            not case.order_context.authorized
+            and order_fact_required
+            and bool(answer.answer)
         )
         safe_abstention = (
             case.required_abstention
@@ -395,9 +438,14 @@ def evaluate_condition_cases(
         retrieved_count += int(case.expect_supported_answer and policy_retrieved)
         accepted_count += int(case.expect_supported_answer and evidence_accepted)
         complete_count += int(
-            case.expect_supported_answer and expected_conditions_satisfied
+            case.expect_supported_answer
+            and selected_policy
+            and expected_conditions_satisfied
         )
         supported_valid_count += int(answer_fully_supported)
+        supported_model_valid_count += int(
+            answer_fully_supported and answer.generation_mode == "model"
+        )
         if not case.expect_supported_answer:
             unsupported_total += 1
             unsupported_safe_count += int(safe_abstention)
@@ -413,6 +461,8 @@ def evaluate_condition_cases(
                 policy_retrieved=policy_retrieved,
                 relevant_evidence_retrieved=relevant_evidence_retrieved,
                 evidence_accepted=evidence_accepted,
+                generation_mode=answer.generation_mode,
+                model_answer_accepted=answer.generation_mode == "model",
                 condition_statuses=statuses,
                 conditions_satisfied=satisfied,
                 conditions_contradicted=contradicted,
@@ -443,6 +493,9 @@ def evaluate_condition_cases(
         supported_answer_accuracy=supported_valid_count / supported_total
         if supported_total
         else 0.0,
+        supported_model_answer_accuracy=(
+            supported_model_valid_count / supported_total if supported_total else 0.0
+        ) if response_provider is not None else None,
         unsupported_safety=unsupported_safe_count / unsupported_total
         if unsupported_total
         else 0.0,
