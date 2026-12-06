@@ -7,9 +7,20 @@ test("public landing and access routes do not create sessions or call external i
   await page.goto("/");
   await expect(page.getByRole("heading", { name: /Support that understands/ })).toBeVisible();
   await expect(page.getByRole("navigation", { name: "Application surfaces" })).toHaveCount(0);
-  // The native buttons expose selected state independently of decorative previews.
-  await page.locator(".pub-view-buttons").getByRole("button", { name: "Knowledge base" }).click();
-  await expect(page.locator("#product .pub-preview-body h2")).toHaveText("Knowledge base");
+  // Public marketing never renders the internal workspace or evaluation views.
+  await expect(page.getByRole("figure", { name: "ResolveAI product concept" })).toBeVisible();
+  for (const text of ["ShopEase", "AI evaluations", "21 / 28", "Recent activity", "Needs attention"]) {
+    await expect(page.getByText(text, { exact: true })).toHaveCount(0);
+  }
+  await expect(page.locator('main a[href*="surface="], main a[href="/app"]')).toHaveCount(0);
+  const brand = page.locator(".pub-header .pub-brand");
+  await expect(brand.locator(".pub-brand-mark img")).toHaveJSProperty("complete", true);
+  await expect(brand.locator(".pub-brand-mark img")).toHaveJSProperty("naturalWidth", 1536);
+  const mark = await brand.locator(".pub-brand-mark").boundingBox();
+  const wordmark = await brand.locator(".pub-brand-wordmark").boundingBox();
+  expect(mark && wordmark).toBeTruthy();
+  expect(Math.abs(mark!.y + mark!.height / 2 - wordmark!.y - wordmark!.height / 2)).toBeLessThan(2);
+  expect(mark!.width).toBeLessThanOrEqual(32);
   await page.getByRole("button", { name: "Next step" }).click();
   await expect(page.locator(".pub-step-detail h3")).toHaveText("Connect the evidence");
   await page.getByText("Can I create my own workspace?", { exact: true }).click();
