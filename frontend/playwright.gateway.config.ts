@@ -1,10 +1,10 @@
 import { defineConfig } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 
-// Mock-only browser suite: it never starts a backend or consumes local .env.
+// Mock-only gateway and public-page browser suite: it never starts a backend or consumes local .env.
 export default defineConfig({
   testDir: "./tests/e2e",
-  testMatch: "ai-gateway.spec.ts",
+  testMatch: ["ai-gateway.spec.ts", "public-pages.spec.ts"],
   workers: 1,
   reporter: "list",
   use: { baseURL: "http://127.0.0.1:18682", trace: "retain-on-failure" },

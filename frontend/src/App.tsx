@@ -45,6 +45,7 @@ import {
 } from "./DesignShell";
 import ExtraSurface from "./ExtraSurface";
 import { SupportKnowledgeGaps, SupportNotes } from "./SupportNotes";
+import { AccessLayout, DemoAccessPage, GoogleAccessOption, LandingPage, SignupPage, currentPublicRoute, publicPath } from "./PublicPages";
 
 type NoticeKind = "error" | "denial";
 
@@ -106,15 +107,33 @@ export default function App() {
   const [identity,setIdentity] = useState<DemoLoginResponse|null>(null);
   const [username,setUsername] = useState(""); const [password,setPassword] = useState("");
   const [busy,setBusy] = useState(false); const [error,setError] = useState("");
+  const route = currentPublicRoute();
+  const hasSurface = new URLSearchParams(window.location.search).has("surface");
+  if (route === "signup") return <SignupPage />;
+  if (route === "" && !hasSurface) return <LandingPage />;
+  if (!productionMode && route === "login" && !hasSurface) return <DemoAccessPage />;
   if (!productionMode) return <Application/>;
   if(identity) return <Application key={identity.actor.actor_id} productionIdentity={identity} onSignedOut={(message)=>{forgetProductionCsrf();setIdentity(null);setError(message??"");}}/>;
   async function signIn(e:FormEvent<HTMLFormElement>) {
     e.preventDefault(); if(busy)return; setBusy(true);setError("");
-    try {setIdentity(await loginProduction(username,password));}
+    try {
+      const nextIdentity = await loginProduction(username,password);
+      if (route === "login" && !hasSurface) window.history.replaceState({}, "", publicPath("app"));
+      setIdentity(nextIdentity);
+    }
     catch(e){forgetProductionCsrf();setError(noticeFromError(e).message);}
     finally{setPassword("");setBusy(false);}
   }
-  return <main className="secure-login"><section className="card pad secure-login-card"><span className="brand-mark-frame secure-login-logo-frame"><img src={`${import.meta.env.BASE_URL}branding/resolveai-mark.png`} className="secure-login-logo brand-mark-image" alt="ResolveAI"/></span><div className="eyebrow">MERCHANT OPERATIONS</div><h1 className="heading">Welcome back.</h1><p className="subtitle">Sign in with your provisioned ResolveAI account.</p><form className="stack" onSubmit={signIn}><label className="field">Username<input className="input" autoComplete="username" required value={username} onChange={e=>setUsername(e.target.value)}/></label><label className="field">Password<input className="input" type="password" autoComplete="current-password" required value={password} onChange={e=>setPassword(e.target.value)}/></label><button className="btn primary" disabled={busy}>{busy?"Signing in…":"Sign in"}</button>{error&&<div className="flag warning" role="alert">{error}</div>}</form></section></main>;
+  return <AccessLayout title="Welcome back." description="Sign in with your provisioned ResolveAI account.">
+    <form className="pub-access-form" onSubmit={signIn}>
+      <label>Username<input autoComplete="username" required value={username} onChange={e=>setUsername(e.target.value)}/></label>
+      <label>Password<input type="password" autoComplete="current-password" required value={password} onChange={e=>setPassword(e.target.value)}/></label>
+      <button className="pub-button pub-primary pub-full" disabled={busy}>{busy?"Signing in…":"Sign in"}</button>
+      {error&&<div role="alert">{error}</div>}
+    </form>
+    <GoogleAccessOption />
+    <p className="pub-auth-switch">New to ResolveAI? <a href={publicPath("signup")}>Sign up</a></p>
+  </AccessLayout>;
 }
 function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoLoginResponse;onSignedOut?:(message?:string)=>void}) {
   const querySurface = new URLSearchParams(window.location.search).get("surface");
