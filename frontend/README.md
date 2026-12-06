@@ -14,7 +14,7 @@ npm.cmd run build
 npm.cmd run dev -- --host 127.0.0.1 --port 5173
 ```
 
-Open `http://127.0.0.1:5173/` (overview). The Vite `/api` proxy defaults to `http://127.0.0.1:8000`; an alternative API origin can be set through `VITE_API_BASE_URL`.
+Open `http://127.0.0.1:5173/` (landing), or `http://127.0.0.1:5173/?surface=overview` for the synthetic workspace. The Vite `/api` proxy defaults to `http://127.0.0.1:8000`; an alternative API origin can be set through `VITE_API_BASE_URL`.
 
 Local demo roles are established through the existing backend endpoints. Navigation exposes separate pages, not a client-side permission grant. Staff inbox is `?surface=support`, approver queue `?surface=refunds`, merchant storefront preview `?surface=widget-preview`, and isolated customer-only widget `?surface=widget`. The remaining routes are `overview`, `tickets`, `orders`, `knowledge`, `playground`, `evaluations`, `onboarding`, `integrations`, `team`, `audit`, and `settings`.
 
@@ -38,4 +38,6 @@ The support ticket page is a case follow-up view, the order page uses case-linke
 
 ## Public entry routes
 
-The root URL without a `surface` query shows the public product landing. Use `/app` or `/?surface=overview` for the workspace; `/login` and `/signup` are public entry pages. Signup and Google identity are disabled until secure backend provisioning and provider configuration are implemented. Existing `/?surface=widget` embeds remain unchanged. See [public entry and identity readiness](../docs/PUBLIC_ENTRY.md).
+The root URL without a `surface` query shows the public product landing. Use `/app` or `/?surface=overview` for the workspace; `/login` and `/contact` are public entry pages. Previous `/signup` links show the contact page; there is no public signup CTA or self-service registration. Existing `/?surface=widget` embeds remain unchanged. Google sign-in remains disabled. See [public entry and identity readiness](../docs/PUBLIC_ENTRY.md).
+
+For the contact CTA, set `VITE_PUBLIC_CONTACT_EMAIL` to the owner-approved public business enquiry mailbox in the frontend build environment (or `frontend/.env.local` for local development), then rebuild/restart Vite. This address is public, not a secret. The contact page opens a pre-addressed email draft in the visitor’s mail client, does not automatically send email or collect data, and honestly indicates that contact details are not configured if the setting is missing or invalid. Do not use a placeholder address in a public build.
