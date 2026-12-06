@@ -34,3 +34,8 @@ The existing E2E tests were updated for separate page navigation; they have not 
 Use `VITE_AUTH_MODE=demo` for the local synthetic walkthrough. For provisioned account testing, use `VITE_AUTH_MODE=production` and the backend M21 account settings with demo authentication disabled. Production-mode requests send credentials, retain the returned CSRF nonce in memory, and check `/me`; the browser never receives an API session bearer in this mode. Reload requires signing in again. Hosted cookie behavior must be verified independently.
 
 The support ticket page is a case follow-up view, the order page uses case-linked lookups, and audit history reads policy audit events. The playground inspects published catalog records; it is not a runtime retrieval test. Dedicated ticket/SLA storage, unrestricted order directory, full case evidence, live AI evaluation results, Shopify authorization, unified audit, account management and settings writes remain unavailable. See `../docs/UI_INTEGRATION_HANDOFF.md` for contracts, changed files, current verification and remaining release gates.
+
+
+## Public entry routes
+
+The root URL without a `surface` query shows the public product landing. Use `/app` or `/?surface=overview` for the workspace; `/login` and `/signup` are public entry pages. Signup and Google identity are disabled until secure backend provisioning and provider configuration are implemented. Existing `/?surface=widget` embeds remain unchanged. See [public entry and identity readiness](../docs/PUBLIC_ENTRY.md).
