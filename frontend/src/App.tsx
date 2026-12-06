@@ -45,7 +45,7 @@ import {
 } from "./DesignShell";
 import ExtraSurface from "./ExtraSurface";
 import { SupportKnowledgeGaps, SupportNotes } from "./SupportNotes";
-import { AccessLayout, DemoAccessPage, GoogleAccessOption, LandingPage, SignupPage, currentPublicRoute, publicPath } from "./PublicPages";
+import { AccessLayout, ContactPage, DemoAccessPage, GoogleAccessOption, LandingPage, currentPublicRoute, publicPath } from "./PublicPages";
 
 type NoticeKind = "error" | "denial";
 
@@ -109,7 +109,8 @@ export default function App() {
   const [busy,setBusy] = useState(false); const [error,setError] = useState("");
   const route = currentPublicRoute();
   const hasSurface = new URLSearchParams(window.location.search).has("surface");
-  if (route === "signup") return <SignupPage />;
+  // Preserve previously shared signup URLs without offering account creation.
+  if (route === "contact" || route === "signup") return <ContactPage />;
   if (route === "" && !hasSurface) return <LandingPage />;
   if (!productionMode && route === "login" && !hasSurface) return <DemoAccessPage />;
   if (!productionMode) return <Application/>;
@@ -132,7 +133,7 @@ export default function App() {
       {error&&<div role="alert">{error}</div>}
     </form>
     <GoogleAccessOption />
-    <p className="pub-auth-switch">New to ResolveAI? <a href={publicPath("signup")}>Sign up</a></p>
+    <p className="pub-auth-switch">Interested in ResolveAI? <a href={publicPath("contact")}>Contact us</a></p>
   </AccessLayout>;
 }
 function Application({productionIdentity,onSignedOut}:{productionIdentity?:DemoLoginResponse;onSignedOut?:(message?:string)=>void}) {
