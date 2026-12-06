@@ -17,6 +17,7 @@ export default defineConfig({
     env: {
       VITE_API_BASE_URL: "http://127.0.0.1:18682",
       VITE_AUTH_MODE: process.env.VITE_AUTH_MODE ?? "demo",
+      VITE_PUBLIC_CONTACT_EMAIL: process.env.VITE_PUBLIC_CONTACT_EMAIL ?? "",
     },
   },
 });

@@ -34,7 +34,7 @@ const questions = [
   ["Can I explore ResolveAI before signing in?", "Learn about the product and its approach here. Workspace access requires an authorized account, or an explicitly labeled local synthetic demo."],
   ["How does ResolveAI handle uncertain answers?", "It recommends human review when there is insufficient evidence. Staff can take over and AI replies are paused."],
   ["Does approval issue a refund?", "No. Refund approval records that a separate external action is required; it does not execute payment."],
-  ["Can I create my own workspace?", "This version uses administrator-provisioned accounts. Self-service registration and Google sign-in are not available yet."],
+  ["How can my team get started?", "Contact us to discuss your support needs. Workspace access is provisioned by an administrator; there is no self-service registration."],
 ] as const;
 
 // Conceptual marketing illustration only: no workspace UI, operational data, or metrics.
@@ -65,7 +65,7 @@ export function LandingPage() {
       <button className="pub-menu" type="button" aria-expanded={menu} aria-controls="public-nav" onClick={() => setMenu(!menu)}>{menu ? "Close menu" : "Menu"}</button>
       <nav id="public-nav" aria-label="Public navigation" className={menu ? "pub-nav pub-nav-open" : "pub-nav"}>
         <div className="pub-nav-links">{[["Features", "#features"], ["How it works", "#workflow"], ["Product", "#product"], ["FAQ", "#faq"]].map(([label, href]) => <a key={href} href={href} onClick={() => setMenu(false)}>{label}</a>)}</div>
-        <div className="pub-nav-actions"><a className="pub-link" href={publicPath("login")}>Log in</a><a className="pub-button pub-primary" href={publicPath("signup")}>Sign up <Arrow /></a></div>
+        <div className="pub-nav-actions"><a className="pub-link" href={publicPath("login")}>Log in</a><a className="pub-button pub-primary" href={publicPath("contact")}>Let’s talk <Arrow /></a></div>
       </nav>
     </div></header>
     <main id="landing-main">
@@ -73,7 +73,7 @@ export function LandingPage() {
         <div className="pub-hero-copy"><span className="pub-kicker">✧ &nbsp; AI-powered customer operations</span>
           <h1>Support that understands.<br /><em>AI that</em> <span>remembers.</span></h1>
           <p>Connect conversations, customer context and company knowledge. Give your team grounded answers and the confidence to resolve issues together.</p>
-          <div className="pub-actions"><a className="pub-button pub-primary" href="#features">Explore ResolveAI <Arrow /></a><a className="pub-button pub-text" href="#workflow">See how it works <span aria-hidden="true">▷</span></a></div>
+          <div className="pub-actions"><a className="pub-button pub-primary" href={publicPath("contact")}>Let’s talk <Arrow /></a><a className="pub-button pub-text" href="#workflow">See how it works <span aria-hidden="true">▷</span></a></div>
         </div>
         <ResolutionIllustration />
       </section>
@@ -87,15 +87,15 @@ export function LandingPage() {
         <div className="pub-step-detail" aria-live="polite"><div><small>STEP {step + 1} OF {steps.length}</small><h3>{steps[step].title}</h3><p>{steps[step].description}</p></div><button className="pub-button pub-primary" type="button" onClick={() => setStep((step + 1) % steps.length)}>{step === steps.length - 1 ? "Start again" : "Next step"} <Arrow /></button></div>
       </div></section>
       <section className="pub-section pub-faq" id="faq"><div className="pub-section-head"><span className="pub-eyebrow">COMMON QUESTIONS</span><h2>Good to know.</h2></div>{questions.map(([q, a]) => <details key={q}><summary>{q}</summary><p>{a}</p></details>)}</section>
-      <section className="pub-final"><div><h2>Make support feel<br /> <em>more human.</em></h2><p>Grounded answers. Connected context. Confident decisions.</p><div className="pub-actions"><a className="pub-button pub-primary" href={publicPath("signup")}>Sign up <Arrow /></a><a className="pub-button pub-text" href={publicPath("login")}>Log in</a></div></div><footer><Brand /><small>ResolveAI · Support that remembers</small><a href="#landing-main">Back to top ↑</a></footer></section>
+      <section className="pub-final"><div><h2>Let’s transform your<br /> <em>customer support.</em></h2><p>Tell us about your business and discover how ResolveAI could support your team.</p><div className="pub-actions"><a className="pub-button pub-primary" href={publicPath("contact")}>Let’s talk <Arrow /></a><a className="pub-button pub-text" href={publicPath("login")}>Log in</a></div></div><footer><Brand /><small>ResolveAI · Support that remembers</small><a href="#landing-main">Back to top ↑</a></footer></section>
     </main>
   </div>;
 }
 
-export function AccessLayout({ title, description, children }: { title: string; description: string; children: ReactNode }) {
+export function AccessLayout({ title, description, children, eyebrow = "RESOLVEAI WORKSPACE" }: { title: string; description: string; children: ReactNode; eyebrow?: string }) {
   return <main className="public-page pub-access">
     <header className="pub-access-header"><Brand /><a href={publicPath()} className="pub-link">← Back to home</a></header>
-    <section className="pub-access-card"><span className="pub-kicker">RESOLVEAI WORKSPACE</span><h1>{title}</h1><p className="pub-access-description">{description}</p>{children}</section>
+    <section className="pub-access-card"><span className="pub-kicker">{eyebrow}</span><h1>{title}</h1><p className="pub-access-description">{description}</p>{children}</section>
     <p className="pub-access-foot">Connected context. Accountable decisions.</p>
   </main>;
 }
@@ -107,12 +107,25 @@ export function GoogleAccessOption() {
   </div>;
 }
 
-export function SignupPage() {
-  return <AccessLayout title="Create your account." description="Get started with ResolveAI.">
-    <div className="pub-access-note"><strong>Registration is invitation-only in this version.</strong><p>Ask your workspace administrator to provision an account. Self-service account creation is not available; no form data is collected.</p></div>
-    <button type="button" disabled className="pub-button pub-primary pub-full">Create account</button>
-    <GoogleAccessOption />
-    {!productionMode && <a className="pub-button pub-outline pub-full" href={demoPath}>Explore the synthetic demo <Arrow /></a>}
+// The address is public build configuration, never a credential or secret.
+// Accept one conservative mailbox format; do not allow mailto query injection.
+function configuredContactEmail(): string | null {
+  const configured = import.meta.env.VITE_PUBLIC_CONTACT_EMAIL;
+  if (typeof configured !== "string") return null;
+  const email = configured.trim();
+  return email.length <= 254 && /^[a-z0-9._+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(email) ? email : null;
+}
+
+export function ContactPage() {
+  const email = configuredContactEmail();
+  const mailto = email ? `mailto:${email}?subject=${encodeURIComponent("ResolveAI service enquiry")}` : null;
+  return <AccessLayout eyebrow="LET’S CONNECT" title="Let’s talk about your support." description="Tell us about your business, your support workflow and what you want to improve.">
+    <div className="pub-access-note"><strong>Start a conversation with ResolveAI.</strong><p>Discuss your needs, explore the product, and ask about workspace access. Please do not include passwords, customer records or other sensitive information.</p></div>
+    {mailto ? <div className="pub-contact-channel">
+      <a href={mailto} className="pub-button pub-primary pub-full">Email ResolveAI <Arrow /></a>
+      <p className="pub-contact-address">{email}</p>
+      <p className="pub-hint">Opens your email application. Nothing is sent automatically.</p>
+    </div> : <div className="pub-access-note pub-contact-unavailable" role="status"><strong>Contact details coming soon.</strong><p>Our service enquiry email has not been configured yet. No message or personal data is collected here.</p></div>}
     <p className="pub-auth-switch">Already have an account? <a href={publicPath("login")}>Log in</a></p>
   </AccessLayout>;
 }
@@ -121,7 +134,7 @@ export function DemoAccessPage() {
   return <AccessLayout title="Welcome back." description="This local version uses synthetic role-based demo sessions.">
     <a className="pub-button pub-primary pub-full" href={demoPath}>Open demo workspace <Arrow /></a>
     <GoogleAccessOption />
-    <p className="pub-auth-switch">New to ResolveAI? <a href={publicPath("signup")}>Sign up</a></p>
+    <p className="pub-auth-switch">Interested in ResolveAI? <a href={publicPath("contact")}>Contact us</a></p>
     <p className="pub-hint">Production credential sign-in is available only in the provisioned-account build.</p>
   </AccessLayout>;
 }

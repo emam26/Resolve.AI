@@ -54,6 +54,8 @@ jobs:
         run: npx playwright test --config=playwright.gateway.config.ts
         env:
           VITE_AUTH_MODE: production
+          # Reserved non-deliverable address for checking the mailto link only.
+          VITE_PUBLIC_CONTACT_EMAIL: contact@example.invalid
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
