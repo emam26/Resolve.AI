@@ -227,3 +227,38 @@ production mode requires explicit provisioned login and keeps the non-secret
 CSRF nonce in memory. Local session expiry behavior is browser-tested; actual
 separately hosted cookie behavior remains unverified. See
 `UI_INTEGRATION_HANDOFF.md` before any deployment.
+
+
+## Full RAG and Linux runtime qualification (2026-12-28)
+
+The owner has also proposed Vercel + Neon. The existing Render/Cloudflare
+template remains historical/prepared, not a confirmed hosting decision. Do not
+deploy either route until actual package limits, model availability, cold/warm
+API latency, authenticated routing, migration checks and concurrency pass.
+No cloud resource was changed.
+
+From the repository root, in the existing **manifest-aligned Linux** environment
+with a trusted cached MiniLM snapshot (prefer safetensors), run:
+
+```bash
+python -m pip check
+python -m unittest backend.tests.rag.test_full_quality_benchmark
+python -m backend.app.rag.runtime_probe --model-dir /absolute/path/to/cached/snapshot --output runtime-report.json
+# Set RESOLVEAI_DATABASE_URL privately to the dedicated local benchmark DB only.
+python -m backend.app.rag.full_quality_benchmark --model-dir /absolute/path/to/cached/snapshot --output full-quality-report.json
+```
+
+The benchmark is read-only and refuses non-loopback or non-benchmark databases.
+It expects the existing synthetic legacy seed corpus and matching vectors;
+prepare that dedicated DB using the existing Phase 04 seed workflow, never
+against Neon/production. Keep the DB and model snapshot unchanged during
+measurement; before/after checks are not a transaction-wide snapshot.
+See `backend/app/rag/phase04_benchmark.py` for the existing seed workflow.
+The model hash records files, not a guarantee the snapshot is the official
+MiniLM revision. Verify its provenance separately. Keep report files local
+unless reviewed. The Linux probe measures model logical bytes and cumulative
+process peak RSS; not deployed artifact size, hosted cold start, full HTTP
+latency or concurrent HTTP behavior. Record those separately on a prepared
+deployment target. The 190-case evaluation is public development/validation,
+not an independently authored release holdout. No test output can authorize
+deployment by itself.
