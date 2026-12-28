@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "measurement_time_utc": "2026-12-04T16:09:16.406906Z",
+  "measurement_time_utc": "2026-12-28T09:26:13.724873Z",
   "code_revision": null,
-  "source_sha256": "ebab0514313938abd0b00308bc6787f1b5b78d01d949313ff34008af2d692a6b",
+  "source_sha256": "3678ecde3adb93ed06d10f812c63c365bbd2314b2c035e64aec31bdf8cf02901",
   "corpus_labels_sha256": "4db94677c1fe7af6eb397d5722970d407151d628917965dbf1e0a42d5644f0ad",
   "suite": "BENCHMARK_EVALUATION_CASES",
   "corpus": "POLICY_CORPUS",
@@ -68,9 +68,9 @@
         "numerator": 4.5,
         "denominator": 10
       },
-      "latency_mean_ms": 0.13378666675028703,
-      "latency_p50_ms": 0.13300000864546746,
-      "latency_p95_ms": 0.14776000753045082,
+      "latency_mean_ms": 0.28492862222467213,
+      "latency_p50_ms": 0.23582799985888414,
+      "latency_p95_ms": 0.5272443999274401,
       "latency_sample_count": 45
     },
     {
@@ -85,9 +85,9 @@
         "numerator": 5.0,
         "denominator": 10
       },
-      "latency_mean_ms": 0.18210222090904912,
-      "latency_p50_ms": 0.17949999892152846,
-      "latency_p95_ms": 0.20946000004187226,
+      "latency_mean_ms": 0.4285284222937157,
+      "latency_p50_ms": 0.36014100032844,
+      "latency_p95_ms": 0.8528167998520073,
       "latency_sample_count": 45
     }
   ],

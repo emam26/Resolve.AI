@@ -241,6 +241,56 @@ def _answer_text(evidence: PolicyEvidence, corpus: Sequence[PolicyRecord]) -> st
     return evidence.text
 
 
+# These are material wording gaps identified in the bundled public policy
+# templates during development. They apply to source text, never to query
+# labels, and do not change retrieval acceptance or authorization.
+_MATERIAL_SOURCE_CLAUSES = (
+    "with tags and original packaging when applicable",
+    "personalized, perishable, or visibly used items",
+    "eligibility is not a guarantee of payment",
+    "bank posting times may vary",
+    "order and product details for a warranty review",
+)
+
+
+def _preserve_material_policy_details(answer: str, evidence: PolicyEvidence) -> str:
+    """Append exact source sentences for known material omissions.
+
+    Do not alter any decision, remove any original wording, or use other
+    retrieved sections. Only augment the already cited active public source,
+    and only if the complete source passes the existing generation validator.
+    """
+    if (
+        evidence.status != "published" or not evidence.is_active
+        or evidence.visibility != "public" or not evidence.release_id
+        or not evidence.text.strip() or len(evidence.text) > 2000
+    ):
+        return answer
+    source = evidence.text
+    missing = tuple(
+        clause for clause in _MATERIAL_SOURCE_CLAUSES
+        if clause in source.casefold() and clause not in answer.casefold()
+    )
+    if not missing:
+        return answer
+    try:
+        validate_generated_answer(
+            {"answer": source, "citation_ids": ["evidence-1"]},
+            authorized_evidence([evidence]),
+        )
+    except InvalidGeneratedAnswer:
+        return answer
+    details = [
+        sentence.strip() for sentence in re.split(r"(?<=[.!?])\s+|[\r\n]+", source)
+        if any(clause in sentence.casefold() for clause in missing)
+        and sentence.strip().casefold() not in answer.casefold()
+    ]
+    if not details:
+        return answer
+    complete = f"{answer} {' '.join(details)}"
+    return complete if len(complete) <= 2000 else answer
+
+
 def _audience_allows_evidence(
     evidence: PolicyEvidence,
     audience: PolicyAudience,
@@ -423,6 +473,9 @@ def answer_from_published_policy(
                 )
                 response._retrieval_mode = retrieval_mode
                 return response
+
+    if generation_mode == "deterministic" and citation_ids == ["evidence-1"]:
+        answer = _preserve_material_policy_details(answer, evidence[0])
 
     response = GroundedAnswer(
         answer=answer,
