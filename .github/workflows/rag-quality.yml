@@ -1,0 +1,155 @@
+name: RAG quality qualification (synthetic)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths:
+      - '.github/workflows/rag-quality.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rag-quality-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  quality:
+    # Standard free hosted runner, only for the public repository's dev branch.
+    if: github.event.repository.private == false && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RESOLVEAI_DATABASE_URL: postgresql+psycopg://resolveai_ci:synthetic_ci_only@127.0.0.1:55432/resolveai_phase04_benchmark
+      RESOLVEAI_ENVIRONMENT: local
+      RESOLVEAI_EXTERNAL_INFERENCE_ENABLED: "false"
+      RESOLVEAI_ZERO_COST_MODE: "true"
+      CUDA_VISIBLE_DEVICES: ""
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install CPU runtime and verify manifest
+        run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r backend/requirements.txt
+          python -m pip check
+      - name: Fetch only pinned public model files
+        id: model_fetch
+        env:
+          HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+          HF_HUB_DISABLE_XET: "1"
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import snapshot_download
+          snapshot = snapshot_download(
+              repo_id="sentence-transformers/all-MiniLM-L6-v2",
+              revision="985763bc47b1a8e36f2e23b7b79240b3680eec45",
+              token=False,
+              allow_patterns=[
+                  "config.json", "config_sentence_transformers.json", "modules.json",
+                  "sentence_bert_config.json", "model.safetensors", "1_Pooling/config.json",
+                  "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "vocab.txt",
+              ],
+          )
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
+              f.write(f"RESOLVEAI_BENCHMARK_MODEL_DIR={snapshot}\nHF_HUB_OFFLINE=1\nTRANSFORMERS_OFFLINE=1\n")
+          PY
+      - name: Start disposable loopback PostgreSQL
+        run: |
+          test "${GITHUB_ACTIONS}" = true
+          test ! -e .env
+          docker run -d --name resolveai-rag-ci --network host \
+            -e POSTGRES_USER=resolveai_ci \
+            -e POSTGRES_PASSWORD=synthetic_ci_only \
+            -e POSTGRES_DB=resolveai_phase04_benchmark \
+            pgvector/pgvector:pg16 -c port=55432 -c listen_addresses=127.0.0.1
+          for i in $(seq 1 30); do
+            if docker exec resolveai-rag-ci pg_isready -h 127.0.0.1 -p 55432 -U resolveai_ci -d resolveai_phase04_benchmark; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Verify temporary database before migration
+        run: |
+          test "$(docker inspect --format '{{.State.Running}}' resolveai-rag-ci)" = true
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(
+              "postgresql://resolveai_ci:synthetic_ci_only@127.0.0.1:55432/resolveai_phase04_benchmark",
+              connect_timeout=10,
+          ) as connection:
+              row = connection.execute(
+                  "SELECT current_database(), host(inet_server_addr()), inet_server_port(), current_user"
+              ).fetchone()
+              if row != ("resolveai_phase04_benchmark", "127.0.0.1", 55432, "resolveai_ci"):
+                  raise RuntimeError("Unexpected CI database identity")
+          PY
+      - name: Migrate disposable database
+        working-directory: backend
+        run: python -m alembic upgrade head
+      - name: Seed only synthetic corpus into temporary database
+        run: |
+          python - <<'PY'
+          import os
+          from sqlalchemy import create_engine, text
+          from backend.app.rag.full_quality_benchmark import validate_url, DATABASE
+          from backend.app.rag.corpus import POLICY_CORPUS
+          from backend.app.rag.pgvector_store import seed_policy_embeddings
+          from backend.app.rag.semantic import SentenceTransformerEmbeddingProvider
+          assert os.environ["GITHUB_ACTIONS"] == "true"
+          url = os.environ["RESOLVEAI_DATABASE_URL"]
+          validate_url(url)
+          engine = create_engine(url)
+          try:
+              with engine.connect() as connection:
+                  identity = connection.execute(text("SELECT current_database(), host(inet_server_addr())")).one()
+                  if tuple(identity) != (DATABASE, "127.0.0.1"):
+                      raise RuntimeError("Unexpected benchmark database")
+              model = SentenceTransformerEmbeddingProvider(
+                  model_name=os.environ["RESOLVEAI_BENCHMARK_MODEL_DIR"], local_files_only=True,
+              )
+              seed_policy_embeddings(engine, POLICY_CORPUS, model)
+          finally:
+              engine.dispose()
+          PY
+      - name: Run full real embedding benchmark
+        run: |
+          python -m backend.app.rag.full_quality_benchmark --model-dir "$RESOLVEAI_BENCHMARK_MODEL_DIR" --output full-quality-report.json
+          python - <<'PY'
+          import json
+          with open("full-quality-report.json", encoding="utf-8") as f:
+              report = json.load(f)
+          for arm in ("baseline", "candidate"):
+              suites = dict(report[arm]["suites"])
+              suites["fresh_validation"] = report["fresh_validation"][arm]
+              for name, suite in suites.items():
+                  print(f"{arm}/{name}:")
+                  for metric, value in suite["metrics"].items():
+                      print(f"  {metric}: {value['numerator']}/{value['denominator']} ({value['status']})")
+              print("Warm sequential latency:", report["latency"][arm])
+          PY
+      - name: Linux CPU runtime qualification
+        if: ${{ !cancelled() && steps.model_fetch.outcome == 'success' }}
+        run: python -m backend.app.rag.runtime_probe --model-dir "$RESOLVEAI_BENCHMARK_MODEL_DIR" --output runtime-report.json
+      - name: Upload only synthetic quality reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-minilm-pgvector-qualification
+          path: |
+            full-quality-report.json
+            runtime-report.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Stop disposable PostgreSQL
+        if: always()
+        run: docker rm -f resolveai-rag-ci || true
