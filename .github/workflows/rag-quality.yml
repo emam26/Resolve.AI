@@ -136,6 +136,13 @@ jobs:
                   for metric, value in suite["metrics"].items():
                       print(f"  {metric}: {value['numerator']}/{value['denominator']} ({value['status']})")
               print("Warm sequential latency:", report["latency"][arm])
+          for arm, experiment in report["clause_experiments"].items():
+              suites = dict(experiment["development"]["suites"])
+              suites["fresh_validation"] = experiment["fresh_validation"]
+              for name, suite in suites.items():
+                  print(f"{arm}/{name}:")
+                  for metric, value in suite["metrics"].items():
+                      print(f"  {metric}: {value['numerator']}/{value['denominator']} ({value['status']})")
           PY
       - name: Linux CPU runtime qualification
         if: ${{ !cancelled() && steps.model_fetch.outcome == 'success' }}

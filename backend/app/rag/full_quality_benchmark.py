@@ -123,6 +123,8 @@ def run(database_url, model_dir):
         normalized = NormalizedRetriever(retriever)
         report["fresh_validation"] = {"baseline": run_fresh(retriever, answer_fn=checked_answer(retriever)),
                                       "candidate": run_fresh(normalized, answer_fn=checked_answer(normalized))}
+        from .clause_quality_experiment import compare_clauses
+        report["clause_experiments"] = compare_clauses(retriever, model)
         report["latency"] = {"baseline": latency(retriever), "candidate": latency(normalized)}
         verify()
         if model_digest(model_dir) != fingerprint:
