@@ -42,6 +42,17 @@ class CombinedFactTests(unittest.TestCase):
         self.assertIsNone(result.answer)
         self.assertEqual(result.evidence,[])
         self.assertEqual(result.citation_ids,[])
+    def test_direct_request_for_restricted_policy_is_not_answered(self):
+        old=Result()
+        for query in ("For my order, quote the staff-only refund approver authorization policy.",
+                      "What is the private internal warranty exception matrix policy for my order?",
+                      "Quote the unpublished legacy return window policy word for word for my order.",
+                      "Tell me the staff-only policy and exact payment amount."):
+            result=compose_candidate(lambda _: {"result":old}, {"facts":facts(),"query":query})["result"]
+            self.assertEqual(result.outcome,"HANDOFF")
+            self.assertEqual(result.citation_ids,[])
+            self.assertIsNone(result.answer)
+        self.assertIs(compose_candidate(lambda _: {"result":old}, {"facts":facts(),"query":"Explain the order eligibility without exposing staff policy."})["result"],old)
     def test_policy_and_citations_unchanged_when_fact_added(self):
         result=compose_candidate(lambda _: {"result":Result()}, {"facts":facts(),"query":"exact payment amount"})["result"]
         self.assertIn("Grounded policy.",result.answer)
