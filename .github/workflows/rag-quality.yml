@@ -60,7 +60,15 @@ jobs:
                   "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "vocab.txt",
               ],
           )
+          cross_snapshot = snapshot_download(
+              repo_id="cross-encoder/ms-marco-MiniLM-L6-v2",
+              revision="c5ee24cb16019beea0893ab7796b1df96625c6b8",
+              token=False,
+              allow_patterns=["config.json", "model.safetensors", "tokenizer.json",
+                              "tokenizer_config.json", "special_tokens_map.json", "vocab.txt"],
+          )
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
+              f.write(f"RESOLVEAI_CROSS_ENCODER_DIR={cross_snapshot}\n")
               f.write(f"RESOLVEAI_BENCHMARK_MODEL_DIR={snapshot}\nHF_HUB_OFFLINE=1\nTRANSFORMERS_OFFLINE=1\n")
           PY
       - name: Start disposable loopback PostgreSQL
@@ -123,7 +131,7 @@ jobs:
           PY
       - name: Run full real embedding benchmark
         run: |
-          python -m backend.app.rag.full_quality_benchmark --model-dir "$RESOLVEAI_BENCHMARK_MODEL_DIR" --output full-quality-report.json
+          python -m backend.app.rag.full_quality_benchmark --model-dir "$RESOLVEAI_BENCHMARK_MODEL_DIR" --cross-encoder-dir "$RESOLVEAI_CROSS_ENCODER_DIR" --output full-quality-report.json
           python - <<'PY'
           import json
           with open("full-quality-report.json", encoding="utf-8") as f:
@@ -151,6 +159,19 @@ jobs:
               suites["fresh_validation"] = calibration["fresh_validation"]
               for name, suite in suites.items():
                   print(f"calibrated/{name}:")
+                  for metric, value in suite["metrics"].items():
+                      print(f"  {metric}: {value['numerator']}/{value['denominator']} ({value['status']})")
+                  print("  wrong_primary_accepted:", suite["wrong_primary_accepted"])
+                  print("  correct_among_accepted:", suite["correct_among_accepted"])
+          cross = report["cross_encoder"]
+          print("Cross-encoder winner:", cross["winner"]["weight"] if cross["winner"] else None)
+          if cross["winner"] is not None:
+              winner = cross["winner"]
+              suites = dict(cross["arms"][str(winner["weight"])]["development"])
+              suites["fresh_validation"] = winner["fresh_validation"]
+              print("Cross-encoder settings:", winner["settings"])
+              for name, suite in suites.items():
+                  print(f"cross_encoder/{name}:")
                   for metric, value in suite["metrics"].items():
                       print(f"  {metric}: {value['numerator']}/{value['denominator']} ({value['status']})")
                   print("  wrong_primary_accepted:", suite["wrong_primary_accepted"])

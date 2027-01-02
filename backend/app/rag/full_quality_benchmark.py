@@ -88,7 +88,7 @@ def latency(retriever):
             "p95_ms": samples[math.ceil(.95*len(samples))-1],
             "scope": "warm sequential policy answer path; not HTTP or hosted latency"}
 
-def run(database_url, model_dir):
+def run(database_url, model_dir, cross_encoder_dir=None):
     validate_url(database_url)
     fingerprint = model_digest(model_dir)
     os.environ["HF_HUB_OFFLINE"] = "1"
@@ -127,6 +127,16 @@ def run(database_url, model_dir):
         report["clause_experiments"] = compare_clauses(retriever, model)
         from .clause_calibration import calibrate
         report["clause_calibration"] = calibrate(retriever, model)
+        if cross_encoder_dir is not None:
+            from .cross_encoder_experiment import LocalCrossEncoder, compare_cross_encoder
+            cross_encoder_dir = Path(cross_encoder_dir).resolve()
+            if not (cross_encoder_dir / "model.safetensors").is_file():
+                raise ValueError("cross encoder requires local safetensors weights")
+            cross_digest = model_digest(cross_encoder_dir)
+            report["cross_encoder"] = compare_cross_encoder(retriever, model, LocalCrossEncoder(cross_encoder_dir))
+            if model_digest(cross_encoder_dir) != cross_digest:
+                raise ValueError("cross-encoder files changed during run")
+            report["cross_encoder"]["model_sha256"] = cross_digest
         report["latency"] = {"baseline": latency(retriever), "candidate": latency(normalized)}
         verify()
         if model_digest(model_dir) != fingerprint:
@@ -142,12 +152,13 @@ def run(database_url, model_dir):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir", required=True, type=Path)
+    parser.add_argument("--cross-encoder-dir", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     url = os.environ.get("RESOLVEAI_DATABASE_URL")
     if not url:
         parser.error("RESOLVEAI_DATABASE_URL is required")
-    payload = run(url, args.model_dir)
+    payload = run(url, args.model_dir, args.cross_encoder_dir)
     args.output.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print("Wrote full public evaluation report; not a release approval.")
 

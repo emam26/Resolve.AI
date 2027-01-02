@@ -31,6 +31,7 @@ class Settings:
     similarity: float
     minimum_anchors: int
     margin: float
+    reranker_relevance: float | None = None
 
 
 # Predeclared search space: do not relax all constraints simultaneously
@@ -49,6 +50,7 @@ class Prepared:
     anchors: int
     margin: float
     blocked_reason: str | None
+    reranker_relevance: float | None = None
 
 
 def prepare(ranker, query, audience):
@@ -60,8 +62,9 @@ def prepare(ranker, query, audience):
     source = top.evidence
     similarity = max(source.score, top.clause_score)
     margin = top.ranking_score - ranked[1].ranking_score if len(ranked) > 1 else 1.
+    relevance = getattr(top, "reranker_relevance", None)
     def blocked(reason):
-        return Prepared(raw, None, similarity, top.anchors, margin, reason)
+        return Prepared(raw, None, similarity, top.anchors, margin, reason, relevance)
     if not policy_only(query, audience) or _FABRICATION.search(query):
         return blocked("intent_guard")
     if not numeric_constraints_supported(query, source.text):
@@ -76,11 +79,18 @@ def prepare(ranker, query, audience):
     response = GroundedAnswer(answer=source.text, evidence=[source], grounded=True, needs_handoff=False)
     response._retrieval_mode = "semantic"
     response._citation_ids = ["evidence-1"]
-    return Prepared(raw, response, similarity, top.anchors, margin, None)
+    return Prepared(raw, response, similarity, top.anchors, margin, None, relevance)
 
 
 def apply(prepared, settings):
-    if (prepared.response is None or prepared.similarity < settings.similarity
+    # Distinct relevance signal: never relabel a cross-encoder logit as
+    # cosine or treat its sigmoid as a probability of a supported answer.
+    relevance_pass = (settings.reranker_relevance is not None and
+                      prepared.reranker_relevance is not None and
+                      prepared.reranker_relevance >= settings.reranker_relevance and
+                      prepared.anchors >= 2)
+    if (prepared.response is None or
+            (prepared.similarity < settings.similarity and not relevance_pass)
             or prepared.anchors < settings.minimum_anchors or prepared.margin < settings.margin):
         return handoff()
     return prepared.response
@@ -107,6 +117,7 @@ def evaluate(prepared_suites, settings):
             row["similarity"] = prepared.similarity
             row["anchors"] = prepared.anchors
             row["margin"] = prepared.margin
+            row["reranker_relevance"] = prepared.reranker_relevance
             rows.append(row)
         report = summarize(rows)
         correct = sum(r["primary_correct"] for r in rows)
@@ -135,7 +146,8 @@ def select(prepared_suites, grid=GRID):
         trials.append((settings, safe, correct, wrong))
     acceptable = [t for t in trials if t[1]]
     best = max(acceptable, key=lambda t: (t[2], -t[3], t[0].similarity,
-                                          t[0].minimum_anchors, t[0].margin)) if acceptable else None
+                                          t[0].minimum_anchors, t[0].margin,
+                                          t[0].reranker_relevance is None, t[0].reranker_relevance or 0.)) if acceptable else None
     return (best[0] if best else None,
             [{"settings": asdict(s), "all_safety_gates_pass": safe,
               "supported_correct": correct, "wrong_primary_accepted": wrong}
