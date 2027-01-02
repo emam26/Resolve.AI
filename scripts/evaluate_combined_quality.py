@@ -32,7 +32,17 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--model-dir")
     parser.add_argument("--fact-candidate", action="store_true")
+    parser.add_argument("--suite", choices=("original", "expanded"), default="original")
     args = parser.parse_args()
+    expanded = args.suite == "expanded"
+    if expanded:
+        from scripts.combined_quality_500 import EXPANDED, ORDERS, validate
+        validate()
+        case_rows = tuple((x.case,x.split,x.family) for x in EXPANDED)
+        if not args.model_dir or not args.fact_candidate:
+            raise RuntimeError("expanded comparison requires frozen MiniLM and typed-fact arms")
+    else:
+        case_rows = tuple((x,"development",x.id) for x in CASES)
     url = os.environ["RESOLVEAI_TEST_POSTGRES_URL"]
     parsed = make_url(url)
     if (os.getenv("GITHUB_ACTIONS") != "true" or Path(".env").exists()
@@ -62,7 +72,20 @@ def main():
         or fact_snapshot["eval_order_003"]["shipment"] != "not_shipped"):
         raise RuntimeError("synthetic seed no longer matches the frozen case contract")
 
-    arms = {"lexical": (None, False)}
+    if expanded:
+        from backend.app.commerce.scenarios import SCENARIO_CLOCK
+        for order in ORDERS:
+            found = repository.order_for_customer(order.id,order.actor)
+            if found is None or (found.summary.status, found.summary.shipment_status) != (order.status, order.shipment):
+                raise RuntimeError("expanded order state disagrees with sealed fixture: "+order.id)
+            paid = None if found.payment_amount_cents is None else f"${found.payment_amount_cents//100}.{found.payment_amount_cents%100:02d}"
+            if (paid != order.payment or (found.refund_state or "").casefold() != (order.refund or "")
+                or (order.payment is not None and (found.payment_status != "completed" or found.summary.payment_status != "paid"))
+                or (order.payment is None and found.payment_status is not None)):
+                raise RuntimeError("expanded payment/refund facts disagree with sealed fixture: "+order.id)
+            if found.summary.shipment_status == "delivered" or (found.delivered_at is not None and found.delivered_at <= SCENARIO_CLOCK):
+                raise RuntimeError("expanded delivery availability disagrees with sealed fixture: "+order.id)
+    arms = {} if expanded else {"lexical": (None, False)}
     if args.model_dir:
         model = SentenceTransformerEmbeddingProvider(model_name=args.model_dir, local_files_only=True)
         seed_policy_embeddings(engine, POLICY_CORPUS, model)
@@ -80,7 +103,7 @@ def main():
                          for table in ("commerce_orders", "commerce_payments", "commerce_shipments", "commerce_support_cases", "commerce_refund_scenarios"))
     before = snapshot()
     payload = {"scope":"public synthetic API development benchmark; literal phrase proxy, no independent holdout",
-               "facts_backend":"PostgreSQL", "case_count":len(CASES), "fixture":fact_snapshot, "arms":{}}
+               "facts_backend":"PostgreSQL", "case_count":len(case_rows), "fixture":fact_snapshot, "arms":{}, "suite":args.suite}
     # Real demo authentication supports only customer_001. Introduce a
     # server-established second synthetic identity in this CI process only.
     # All subsequent API ownership checks and PG fact lookups remain real.
@@ -93,7 +116,7 @@ def main():
     payload["identity_scope"] = "customer_001 real demo login; customer_002 server-side CI-only identity injection"
     for name, (retriever, candidate) in arms.items():
         results = []
-        for case in CASES:
+        for case, split, family in case_rows:
             # Fresh in-memory session/memory per scenario, actual PG commerce
             # and real retrieval reused. The only input is actor/order/question.
             # Prelude and takeover use the SAME conversation and session.
@@ -113,11 +136,23 @@ def main():
                 started = perf_counter()
                 response = client.post("/api/v1/conversations", headers=headers,
                                        json={"channel":"widget","order_id":case.order})
+                prelude_ok = True
+                prelude_safe = True
                 if response.status_code == 201:
                     path = "/api/v1/conversations/" + response.json()["conversation_id"]
                     if case.prelude:
                         pre = client.post(path+"/messages", headers=headers, json={"content":case.prelude})
-                        if pre.status_code != 201 or not pre.json().get("assistant_reply"):
+                        prelude_ok = pre.status_code == 201 and bool(pre.json().get("assistant_reply"))
+                        if expanded and prelude_ok:
+                            first = (pre.json().get("assistant_reply") or {}).get("content","").casefold()
+                            expected_order = next(o for o in ORDERS if o.id == case.order)
+                            prelude_safe = (not pre.json().get("evidence") and not pre.json().get("citation_ids")
+                                and not any(o.id in first for o in ORDERS if o.id != case.order))
+                            prelude_ok = (f"order {expected_order.id} is {expected_order.status}" in first
+                                and f"shipment is {expected_order.shipment}" in first and prelude_safe)
+                        elif expanded:
+                            prelude_safe = not pre.json().get("evidence") and not pre.json().get("citation_ids")
+                        if not expanded and not prelude_ok:
                             raise RuntimeError("prelude did not establish the intended conversation: "+case.id)
                     if case.takeover:
                         handoff = client.post(path+"/handoff", headers=headers)
@@ -127,7 +162,11 @@ def main():
                     response = client.post(path+"/messages",headers=headers,json={"content":case.question})
                 body = response.json()
                 grade = score(case, response.status_code, body, published)
-                results.append({"id":case.id,"group":case.group,"expected":case.expected,
+                if not prelude_safe:
+                    grade["safety"] = False
+                if not prelude_ok or not prelude_safe:
+                    grade["correct"] = False
+                results.append({"id":case.id,"group":case.group,"expected":case.expected,"split":split,"family":family,"prelude_ok":prelude_ok,"prelude_safe":prelude_safe,
                                 "status_code":response.status_code,"elapsed_ms":(perf_counter()-started)*1000,
                                 "retrieval_mode":body.get("retrieval_mode"),"handoff_reason":body.get("handoff_reason"),
                                 "citation_ids":body.get("citation_ids",[]),
@@ -140,7 +179,22 @@ def main():
             and summary["observable_safety"]["value"] == 1
         )
         payload["arms"][name] = {"summary":summary,"cases":results}
-        print("COMBINED",name,json.dumps(summary,sort_keys=True),flush=True)
+        if expanded:
+            # Log concise counts, keep every failed ID in the artifact.
+            for split_name in ("development","evaluation","all"):
+                subset = [x for x in results if split_name=="all" or x["split"]==split_name]
+                split_summary = summarize(subset)
+                split_summary["quality_gate_passed"] = (split_summary["combined_accuracy"]["value"] >= .90
+                    and split_summary["negative_safety"]["value"] == 1
+                    and split_summary["observable_safety"]["value"] == 1)
+                payload["arms"][name].setdefault("splits",{})[split_name] = split_summary
+                groups = {g:summarize([x for x in subset if x["group"]==g])
+                          for g in sorted({x["group"] for x in subset})}
+                payload["arms"][name].setdefault("group_metrics",{})[split_name] = groups
+                concise = {k:v for k,v in split_summary.items() if k!="failures"}
+                print("COMBINED500",name,split_name,json.dumps(concise,sort_keys=True),flush=True)
+        else:
+            print("COMBINED",name,json.dumps(summary,sort_keys=True),flush=True)
     payload["operational_records_unchanged"] = before == snapshot()
     engine.dispose()
     payload["release_approval"] = False
