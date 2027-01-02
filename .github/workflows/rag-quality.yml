@@ -11,6 +11,8 @@ on:
       - 'scripts/combined_quality.py'
       - 'scripts/evaluate_combined_quality.py'
       - 'backend/tests/commerce/test_combined_quality.py'
+      - 'backend/app/commerce/combined_fact_experiment.py'
+      - 'backend/tests/commerce/test_combined_fact_experiment.py'
 
 permissions:
   contents: read
@@ -143,7 +145,7 @@ jobs:
           docker exec resolveai-rag-ci psql -U resolveai_ci -p 55432 -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE resolveai_m16db'
           (cd backend && RESOLVEAI_DATABASE_URL="$RESOLVEAI_TEST_POSTGRES_URL" python -m alembic upgrade head)
           python -m scripts.seed_structured_evaluation_db
-          python -m scripts.evaluate_combined_quality --model-dir "$RESOLVEAI_BENCHMARK_MODEL_DIR" --output combined-quality-report.json
+          python -m scripts.evaluate_combined_quality --model-dir "$RESOLVEAI_BENCHMARK_MODEL_DIR" --fact-candidate --output combined-quality-report.json
       - name: Run full real embedding benchmark
         run: |
           python -m backend.app.rag.full_quality_benchmark --model-dir "$RESOLVEAI_BENCHMARK_MODEL_DIR" --cross-encoder-dir "$RESOLVEAI_CROSS_ENCODER_DIR" --output full-quality-report.json

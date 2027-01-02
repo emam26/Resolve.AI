@@ -10,6 +10,8 @@ import json
 import os
 from pathlib import Path
 from time import perf_counter
+from contextlib import nullcontext
+from unittest.mock import patch
 
 from scripts.combined_quality import CASES, score, summarize
 
@@ -19,6 +21,8 @@ def main():
     from fastapi.testclient import TestClient
     from backend.app.api.app import create_app
     from backend.app.config import get_settings
+    from backend.app.contracts import ActorSummary
+    from backend.app.services.in_memory import InMemoryResolveService
     from backend.app.commerce.repository import CommerceRepository
     from backend.app.rag.corpus import POLICY_CORPUS
     from backend.app.rag.pgvector_store import PgVectorPolicyRetriever, seed_policy_embeddings
@@ -27,6 +31,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True)
     parser.add_argument("--model-dir")
+    parser.add_argument("--fact-candidate", action="store_true")
     args = parser.parse_args()
     url = os.environ["RESOLVEAI_TEST_POSTGRES_URL"]
     parsed = make_url(url)
@@ -57,11 +62,16 @@ def main():
         or fact_snapshot["eval_order_003"]["shipment"] != "not_shipped"):
         raise RuntimeError("synthetic seed no longer matches the frozen case contract")
 
-    arms = {"lexical": None}
+    arms = {"lexical": (None, False)}
     if args.model_dir:
         model = SentenceTransformerEmbeddingProvider(model_name=args.model_dir, local_files_only=True)
         seed_policy_embeddings(engine, POLICY_CORPUS, model)
-        arms["minilm_pgvector"] = PgVectorPolicyRetriever(url, model)
+        arms["minilm_pgvector"] = (PgVectorPolicyRetriever(url, model), False)
+    if args.fact_candidate:
+        arms.update({name + "_typed_facts": (retriever, True) for name, (retriever, _) in tuple(arms.items())})
+        from backend.app.ai import investigation
+        from backend.app.commerce.combined_fact_experiment import compose_candidate
+        original_node = investigation._answer_database_policy
 
     # Record the actual operational state before and after all experiments.
     def snapshot():
@@ -71,16 +81,35 @@ def main():
     before = snapshot()
     payload = {"scope":"public synthetic API development benchmark; literal phrase proxy, no independent holdout",
                "facts_backend":"PostgreSQL", "case_count":len(CASES), "fixture":fact_snapshot, "arms":{}}
-    for name, retriever in arms.items():
+    # Real demo authentication supports only customer_001. Introduce a
+    # server-established second synthetic identity in this CI process only.
+    # All subsequent API ownership checks and PG fact lookups remain real.
+    original_session = InMemoryResolveService.actor_for_session
+    def actor_for_session(service, session):
+        if session == "combined-ci-customer-002":
+            return ActorSummary(actor_id="customer_002", display_name="Synthetic CI Customer 2",
+                                role="customer", customer_id="customer_002", permissions=["orders:read:self"])
+        return original_session(service, session)
+    payload["identity_scope"] = "customer_001 real demo login; customer_002 server-side CI-only identity injection"
+    for name, (retriever, candidate) in arms.items():
         results = []
         for case in CASES:
             # Fresh in-memory session/memory per scenario, actual PG commerce
             # and real retrieval reused. The only input is actor/order/question.
             # Prelude and takeover use the SAME conversation and session.
-            with TestClient(create_app(database_url="sqlite+pysqlite:///:memory:", commerce_repository=repository, policy_retriever=retriever, settings=settings)) as client:
-                login = client.post("/api/v1/auth/demo-login", json={"demo_actor_id":case.actor})
-                login.raise_for_status()
-                headers = {"Authorization":"Bearer " + login.json()["session_id"]}
+            # The patch is process-local, sequential, and used only in the
+            # disposable evaluation candidate arm, never by serving code.
+            context = patch.object(investigation, "_answer_database_policy", side_effect=lambda state: compose_candidate(original_node, state)) if candidate else nullcontext()
+            with context, patch.object(InMemoryResolveService, "actor_for_session", actor_for_session), TestClient(create_app(database_url="sqlite+pysqlite:///:memory:", commerce_repository=repository, policy_retriever=retriever, settings=settings)) as client:
+                if case.actor == "customer_001":
+                    login = client.post("/api/v1/auth/demo-login", json={"demo_actor_id":case.actor})
+                    login.raise_for_status()
+                    session = login.json()["session_id"]
+                elif case.actor == "customer_002":
+                    session = "combined-ci-customer-002"
+                else:
+                    raise RuntimeError("unknown synthetic case actor")
+                headers = {"Authorization":"Bearer " + session}
                 started = perf_counter()
                 response = client.post("/api/v1/conversations", headers=headers,
                                        json={"channel":"widget","order_id":case.order})
