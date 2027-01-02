@@ -8,6 +8,9 @@ on:
       - '.github/workflows/rag-quality.yml'
       - 'backend/app/rag/cross_encoder_experiment.py'
       - 'backend/app/rag/clause_calibration.py'
+      - 'scripts/combined_quality.py'
+      - 'scripts/evaluate_combined_quality.py'
+      - 'backend/tests/commerce/test_combined_quality.py'
 
 permissions:
   contents: read
@@ -131,6 +134,16 @@ jobs:
           finally:
               engine.dispose()
           PY
+      - name: Evaluate actual API with PostgreSQL facts and both policy retrievers
+        env:
+          RESOLVEAI_TEST_POSTGRES_URL: postgresql+psycopg://resolveai_ci:synthetic_ci_only@127.0.0.1:55432/resolveai_m16db
+          RESOLVEAI_POLICY_RETRIEVAL: lexical
+          RESOLVEAI_DEMO_AUTH_ENABLED: "true"
+        run: |
+          docker exec resolveai-rag-ci psql -U resolveai_ci -p 55432 -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE resolveai_m16db'
+          (cd backend && RESOLVEAI_DATABASE_URL="$RESOLVEAI_TEST_POSTGRES_URL" python -m alembic upgrade head)
+          python -m scripts.seed_structured_evaluation_db
+          python -m scripts.evaluate_combined_quality --model-dir "$RESOLVEAI_BENCHMARK_MODEL_DIR" --output combined-quality-report.json
       - name: Run full real embedding benchmark
         run: |
           python -m backend.app.rag.full_quality_benchmark --model-dir "$RESOLVEAI_BENCHMARK_MODEL_DIR" --cross-encoder-dir "$RESOLVEAI_CROSS_ENCODER_DIR" --output full-quality-report.json
@@ -190,6 +203,7 @@ jobs:
           path: |
             full-quality-report.json
             runtime-report.json
+            combined-quality-report.json
           if-no-files-found: warn
           retention-days: 7
       - name: Stop disposable PostgreSQL
