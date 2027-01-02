@@ -143,6 +143,18 @@ jobs:
                   print(f"{arm}/{name}:")
                   for metric, value in suite["metrics"].items():
                       print(f"  {metric}: {value['numerator']}/{value['denominator']} ({value['status']})")
+          calibration = report["clause_calibration"]
+          print("Calibrated settings (development only):", calibration["selected"])
+          print("Calibration trials:", len(calibration["trials"]))
+          if calibration["selected"] is not None:
+              suites = dict(calibration["development"])
+              suites["fresh_validation"] = calibration["fresh_validation"]
+              for name, suite in suites.items():
+                  print(f"calibrated/{name}:")
+                  for metric, value in suite["metrics"].items():
+                      print(f"  {metric}: {value['numerator']}/{value['denominator']} ({value['status']})")
+                  print("  wrong_primary_accepted:", suite["wrong_primary_accepted"])
+                  print("  correct_among_accepted:", suite["correct_among_accepted"])
           PY
       - name: Linux CPU runtime qualification
         if: ${{ !cancelled() && steps.model_fetch.outcome == 'success' }}
