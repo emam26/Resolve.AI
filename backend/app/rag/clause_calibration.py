@@ -12,7 +12,7 @@ import re
 
 from backend.app.ai.answer import GroundedAnswer
 from backend.app.ai.generation import InvalidGeneratedAnswer, authorized_evidence, validate_generated_answer
-from .clause_quality_experiment import ClauseRetriever, handoff, numeric_constraints_supported, policy_only
+from .clause_quality_experiment import ClauseRetriever, durations, handoff, numbers, numeric_constraints_supported, policy_only, _DURATION, _NUMBERS
 from .fresh_validation_v1 import QUESTIONS, validate
 from .quality_gate import _grade_case, _suites, summarize
 from .semantic import supports_explicit_prerequisite
@@ -53,6 +53,33 @@ class Prepared:
     reranker_relevance: float | None = None
 
 
+def explicit_policy_correction(query, source):
+    """An outdated duration can be the claim to check, not a constraint.
+
+    Only a direct question about whether an old rule still applies, with
+    exactly one stated duration and one current source duration of the
+    same unit, may use a different number. Answers remain verbatim source.
+    """
+    if not query.rstrip().endswith("?") or not re.search(r"\b(?:old|previous|former|outdated)\b", query, re.I):
+        return False
+    if not re.search(r"\b(?:still|current|currently|valid|applicable|changed|now)\b", query, re.I):
+        return False
+    # Reject compound questions and repeated numbers, even if their values match.
+    if query.count("?") != 1 or re.search(r"[;:!?]|\b(?:and|or|but|also|plus)\b", query.rstrip()[:-1], re.I):
+        return False
+    numeric_token = re.compile(r"\b(?:\d+(?:\.\d+)?|" + "|".join(_NUMBERS) + r")\b", re.I)
+    if any(len(list(_DURATION.finditer(text))) != 1 or numeric_token.search(_DURATION.sub("", text))
+           for text in (query, source)):
+        return False
+    given, available = durations(query), durations(source)
+    if len(given) != 1 or len(available) != 1:
+        return False
+    (n, qualifier, unit), = given
+    (actual, source_qualifier, source_unit), = available
+    return (numbers(query) == {n} and numbers(source) == {actual} and n != actual
+            and unit == source_unit and (not qualifier or qualifier == source_qualifier))
+
+
 def prepare(ranker, query, audience):
     ranked = ranker.rank(query, audience)
     raw = tuple(r.evidence for r in ranked[:3])
@@ -68,7 +95,10 @@ def prepare(ranker, query, audience):
     if not policy_only(query, audience) or _FABRICATION.search(query):
         return blocked("intent_guard")
     if not numeric_constraints_supported(query, source.text):
-        return blocked("numeric_constraint")
+        correction = (getattr(ranker, "allow_policy_correction", False)
+                      and top.anchors >= 2 and explicit_policy_correction(query, source.text))
+        if not correction:
+            return blocked("numeric_constraint")
     if not supports_explicit_prerequisite(query, [source]):
         return blocked("prerequisite")
     try:

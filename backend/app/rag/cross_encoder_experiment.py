@@ -75,9 +75,16 @@ class CrossRanked:
 CROSS_GRID = GRID + tuple(Settings(.55, 2, margin, threshold)
                           for margin in (.015, .035, .07)
                           for threshold in (.90, .97, .995))
+# Follow-up grid motivated by development rank-one confidence rejections.
+# The alternate relevance route still needs two anchors even at a general
+# minimum of one. No fresh-validation row enters selection.
+CROSS_GRID += tuple(Settings(.50, anchors, margin, threshold)
+                    for anchors, margin in ((1, .015), (2, .005))
+                    for threshold in (.90, .95, .97, .995))
 
 
 class CrossEncoderRanker:
+    allow_policy_correction = True
     def __init__(self, candidates, weight):
         if weight not in (0.7, 1.0):
             raise ValueError("unsupported predeclared cross-encoder weight")

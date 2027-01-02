@@ -6,6 +6,8 @@ on:
     branches: [dev]
     paths:
       - '.github/workflows/rag-quality.yml'
+      - 'backend/app/rag/cross_encoder_experiment.py'
+      - 'backend/app/rag/clause_calibration.py'
 
 permissions:
   contents: read

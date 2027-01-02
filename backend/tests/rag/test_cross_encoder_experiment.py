@@ -54,6 +54,46 @@ class CrossEncoderTest(unittest.TestCase):
         self.assertTrue(apply(replace(candidate, response=None), threshold).needs_handoff)
         self.assertTrue(apply(replace(candidate, reranker_relevance=.5), threshold).needs_handoff)
 
+    def test_followup_grid_preserves_guarded_relevance(self):
+        from backend.app.rag.cross_encoder_experiment import CROSS_GRID
+        from backend.app.rag.clause_calibration import Settings
+        self.assertIn(Settings(.50,1,.015,.95), CROSS_GRID)
+        self.assertIn(Settings(.50,2,.005,.95), CROSS_GRID)
+        self.assertEqual(len(CROSS_GRID), len(set(CROSS_GRID)))
+
+    def test_explicit_old_policy_correction_only(self):
+        from backend.app.rag.clause_calibration import explicit_policy_correction
+        self.assertTrue(explicit_policy_correction(
+            "Is the old 14-day return rule still current?", "Return within 30 calendar days."))
+        self.assertFalse(explicit_policy_correction(
+            "Can I return within 14 days?", "Return within 30 calendar days."))
+        self.assertFalse(explicit_policy_correction(
+            "Is the old 14-business-day rule still current?", "Return within 30 calendar days."))
+        self.assertFalse(explicit_policy_correction(
+            "Is the old 14-day window still current and is a $20 fee charged?",
+            "Return within 30 calendar days."))
+        self.assertFalse(explicit_policy_correction(
+            "Is the old 14-day rule still current?", "Return within 30 days or 60 days."))
+        for query in ("Is the old 14-day return rule still current and is a $14 fee charged?",
+                      "Is the old return policy still current for a $14 fee and 14 days?",
+                      "Is the old 14-day return rule still current for 14 days?",
+                      "Is the old 14-day return rule still current with a $14 fee?"):
+            self.assertFalse(explicit_policy_correction(query, "Return within 30 calendar days."))
+        self.assertFalse(explicit_policy_correction(
+            "Is the old 14-day rule still current?", "Return within 30 days; fee $30."))
+
+    def test_correction_is_experimental_and_exact_source(self):
+        from backend.app.rag.clause_calibration import prepare, apply, Settings
+        source = next(r for r in POLICY_CORPUS if r.document_id=="returns-policy"
+                      and r.is_active and r.status=="published")
+        clause = ClauseRetriever(Delegate([source]), Model())
+        cross = CrossEncoderRanker(CrossEncoderCandidates(clause, self.scorer), .7)
+        query = "Is the previous 14-day return deadline still applicable?"
+        self.assertEqual(prepare(clause, query, "customer").blocked_reason, "numeric_constraint")
+        response = apply(prepare(cross, query, "customer"), Settings(.50,1,.015,.95))
+        self.assertEqual(response.answer, source.text)
+        self.assertEqual(prepare(cross, "Is the previous 14-day return deadline still applicable with a $14 fee?", "customer").blocked_reason, "numeric_constraint")
+
     def test_bad_scores_rejected(self):
         self.scorer.score=lambda q,p: [0.]
         with self.assertRaises(ValueError):
