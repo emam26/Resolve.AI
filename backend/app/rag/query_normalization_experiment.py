@@ -81,14 +81,15 @@ class NormalizedRetriever:
         return self.delegate.retrieve_published_policy_candidates(normalize_query(query), audience=audience, top_k=top_k)
 
 
-def compare(retriever=None) -> dict:
-    baseline = run_gate(retriever)
+def compare(retriever=None, *, answer_factory=None) -> dict:
+    baseline = run_gate(retriever, answer_fn=answer_factory(retriever) if answer_factory else None)
     if retriever is None:
         candidate = run_gate(answer_fn=lexical_retry)
         candidate["mode"] = "lexical_retry"
         candidate["ranking_scope"] = "original query ranking only; retry is evaluated in answer metrics"
     else:
-        candidate = run_gate(NormalizedRetriever(retriever))
+        normalized = NormalizedRetriever(retriever)
+        candidate = run_gate(normalized, answer_fn=answer_factory(normalized) if answer_factory else None)
         candidate["mode"] = "normalized_semantic"
     differences = {}
     for name, original in baseline["suites"].items():
